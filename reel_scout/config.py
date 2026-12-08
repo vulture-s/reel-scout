@@ -166,6 +166,11 @@ LLM_RETRY_BACKOFF = float(os.getenv("LLM_RETRY_BACKOFF", "5"))
 # merge that burns its whole retry budget: a call spending half an hour on
 # retries IS the pathology, and letting the batch move on is the right trade.
 BATCH_ANALYZE_TIMEOUT = float(os.getenv("BATCH_ANALYZE_TIMEOUT", "1800"))
+# Long-form YouTube in a batch (`batch --include-long`, and youtu.be links,
+# which may be either). 1800s is sized for one short clip's worst-case merge; a
+# 140-minute talk on the CPU whisper path alone runs ~3h (RTF ~1.2), so the
+# flat timeout would kill it mid-transcription and throw the work away.
+BATCH_LONG_ANALYZE_TIMEOUT = float(os.getenv("BATCH_LONG_ANALYZE_TIMEOUT", "21600"))
 BATCH_EXPORT_TIMEOUT = float(os.getenv("BATCH_EXPORT_TIMEOUT", "300"))
 # How often the MCP batch worker says "still alive", independent of progress.
 # Progress events alone go quiet for the whole of one analyze child (up to

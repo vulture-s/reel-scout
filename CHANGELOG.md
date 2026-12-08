@@ -2,7 +2,30 @@
 
 ## Unreleased
 
+### Added
+
+- **Long videos: batch opt-in, transcript-first, and windowed reads.**
+  `batch --include-long` (MCP `batch_start(include_long=true)`) batches
+  long-form YouTube (`watch?v=`, `/live/`). It stays opt-in: a reel list often
+  carries a reference link to an hours-long talk, and that should not turn a
+  20-minute run into a three-hour one. Maybe-long items (those two plus
+  `youtu.be`, which may be either) run under `BATCH_LONG_ANALYZE_TIMEOUT`
+  (default 21600s) instead of the flat 1800s, which killed a long video mid
+  transcription. The "Not batched" message now names `--include-long` and
+  `analyze --file <list>` instead of "one at a time". MCP `show_video` takes
+  `start_sec` / `end_sec` (cuts transcript text, segments, keyframes and the
+  analysis timeline to that range) and `fields` (return only some blocks);
+  without them the payload is unchanged.
+
 ### Fixed
+
+- **`analyze` after `analyze --skip-vision` now re-merges the analysis.** The
+  second run already reused the download, transcript and keyframes and filled
+  in the frame descriptions, but skipped merge as "already done", so summary,
+  hook and style stayed transcript-only for good. A run that adds descriptions
+  to a video with an existing analysis now re-merges it (and re-scores under
+  `--score`, or says the stored score predates the visual layer). An analysis
+  written by an agent through `ingest analysis` is left alone.
 
 - **MCP server refuses to run on mixed old/new code after a mid-session
   update.** The server lives as long as the client session and most handlers

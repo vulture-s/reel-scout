@@ -51,6 +51,42 @@ URL_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Long-form YouTube: ``watch?v=`` and ``/live/``. Not in URL_RE on purpose,
+#: and the reason is the queue, not the pipeline -- ``analyze`` ingests these
+#: fine. A shared doc of reels routinely carries a reference link to a
+#: two-hour talk, and batching it by default would turn a 20-minute run into a
+#: three-hour one (and the flat BATCH_ANALYZE_TIMEOUT would kill it half way
+#: through transcription anyway). So they are opt-in: ``batch --include-long``
+#: / ``batch_start(include_long=true)``, run under BATCH_LONG_ANALYZE_TIMEOUT.
+LONG_URL_RE = re.compile(
+    r"https?://(?:www\.|m\.)?youtube\.com/(?:watch\?[^\s,\"'）)]*v=[\w\-]+|live/[\w\-]+)"
+    r"[^\s,\"'）)]*",
+    re.IGNORECASE,
+)
+
+#: Links that may be long-form and so get the long analyze timeout. youtu.be
+#: is here although URL_RE has always batched it: a share link does not say
+#: whether it is a Short or a two-hour video, and killing a long one at 30
+#: minutes throws away a transcription that was going to finish.
+_MAYBE_LONG_RE = re.compile(
+    r"https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?|live/)|youtu\.be/)",
+    re.IGNORECASE,
+)
+
+
+def is_long_form(url: str) -> bool:
+    """True for a YouTube link that may be long-form (anything but /shorts/)."""
+    return bool(_MAYBE_LONG_RE.match(url))
+
+
+def analyze_timeout(url: str) -> float:
+    """The per-item analyze timeout: long for maybe-long-form, flat otherwise."""
+    from . import config
+    if is_long_form(url):
+        return config.BATCH_LONG_ANALYZE_TIMEOUT
+    return config.BATCH_ANALYZE_TIMEOUT
+
+
 DOC_ID_RE = re.compile(r"docs\.google\.com/(document|spreadsheets)/d/([\w\-]+)")
 
 MODES = ("full", "agent", "transcript")
@@ -113,8 +149,21 @@ def _name_from_cells(cells: Sequence[str], url_idx: int) -> str:
     return ""
 
 
-def parse_rows(text: str) -> List[Tuple[str, str]]:
+def _finder(include_long: bool):
+    if not include_long:
+        return URL_RE.finditer
+
+    def both(s: str):
+        found = list(URL_RE.finditer(s)) + list(LONG_URL_RE.finditer(s))
+        return sorted(found, key=lambda m: m.start())
+    return both
+
+
+def parse_rows(text: str, include_long: bool = False) -> List[Tuple[str, str]]:
     """[(label, url)] in document order, one entry per distinct URL.
+
+    *include_long* also takes long-form YouTube (``watch?v=``, ``/live/``);
+    see LONG_URL_RE for why that is opt-in.
 
     CSV and free text need different rules for where the label lives, so they are
     handled separately: a spreadsheet row is read cell-wise (flattening it makes
@@ -130,6 +179,7 @@ def parse_rows(text: str) -> List[Tuple[str, str]]:
             seen.add(url)
             out.append((label, url))
 
+    finditer = _finder(include_long)
     rows: List[List[str]] = []
     if "," in text and "\n" in text:
         try:
@@ -140,13 +190,13 @@ def parse_rows(text: str) -> List[Tuple[str, str]]:
     if rows:
         for cells in rows:
             for idx, cell in enumerate(cells):
-                for m in URL_RE.finditer(cell):
+                for m in finditer(cell):
                     add(_name_from_cells(cells, idx), m.group(0))
         if out:
             return out
 
     for line in text.splitlines():
-        for m in URL_RE.finditer(line):
+        for m in finditer(line):
             add(_clean_name(line[:m.start()]), m.group(0))
     return out
 
@@ -156,7 +206,7 @@ def parse_rows(text: str) -> List[Tuple[str, str]]:
 ANY_URL_RE = re.compile(r"https?://[^\s,\"'）)<>]+", re.IGNORECASE)
 
 
-def skipped_links(text: str) -> List[str]:
+def skipped_links(text: str, include_long: bool = False) -> List[str]:
     """Links in *text* that parse_rows will not batch, in document order.
 
     URL_RE deliberately leaves out long-form YouTube, Threads, Facebook and Drive
@@ -164,13 +214,15 @@ def skipped_links(text: str) -> List[str]:
     is not -- a queue of 75 printed "Found 70" and the other five simply never
     ran, with nothing on screen to show they had been in the list.
     """
-    taken = {u for _, u in parse_rows(text)}
+    taken = {u for _, u in parse_rows(text, include_long=include_long)}
     out: List[str] = []
     for m in ANY_URL_RE.finditer(text):
         url = m.group(0).rstrip(".,;、。")
         if DOC_ID_RE.search(url):
             continue
         if url in taken or URL_RE.match(url):
+            continue
+        if include_long and LONG_URL_RE.match(url):
             continue
         if url not in out:
             out.append(url)
@@ -544,11 +596,12 @@ def run_batch(entries: List[Tuple[str, str]], out_root: str, mode: str,
         cmd = self_cmd("analyze", url, "--report-ids", report)
         if mode != "full":
             cmd.append("--skip-vision")
-        rc = _run(cmd, verbose, timeout=config.BATCH_ANALYZE_TIMEOUT)
+        item_timeout = analyze_timeout(url)
+        rc = _run(cmd, verbose, timeout=item_timeout)
         reported = reported_video_id(report)
         _discard(report)
         if rc != 0:
-            reason = _step_failure("analyze", rc, config.BATCH_ANALYZE_TIMEOUT)
+            reason = _step_failure("analyze", rc, item_timeout)
             print("    x %s" % reason)
             failed.append({"label": label, "url": url, "reason": reason})
             emit("item_failed", url=url, label=label, reason=reason)

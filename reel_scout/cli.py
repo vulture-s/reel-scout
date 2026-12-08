@@ -50,7 +50,11 @@ def main(argv: List[str] = None) -> None:
     # Internal: `batch` passes a path here to learn which video row this run
     # produced (see batch.reported_video_id). Not a user-facing option.
     p_analyze.add_argument("--report-ids", default=None, help=argparse.SUPPRESS)
-    p_analyze.add_argument("--skip-vision", action="store_true", help="Skip VLM analysis")
+    p_analyze.add_argument(
+        "--skip-vision", action="store_true",
+        help="Skip VLM frame descriptions (keyframes are still extracted). For long "
+             "videos: transcript first, then re-run without it to add the visual "
+             "layer -- download and transcript are reused, the analysis re-merged")
     p_analyze.add_argument("--skip-transcribe", action="store_true", help="Skip transcription")
     p_analyze.add_argument(
         "--whisper-backend", default=None, choices=config.WHISPER_BACKENDS,
@@ -368,6 +372,11 @@ def main(argv: List[str] = None) -> None:
     p_batch.add_argument("--no-score", dest="batch_score", action="store_false",
                          default=True,
                          help="Skip the scoring step (mode=full scores each reel by default)")
+    p_batch.add_argument("--include-long", dest="include_long", action="store_true",
+                         help="Also batch long-form YouTube (watch?v=, /live/). Off by "
+                              "default so a reference link in a reel list does not start "
+                              "a multi-hour job; these run under "
+                              "BATCH_LONG_ANALYZE_TIMEOUT (default 6h) instead of 30 min")
     p_batch.add_argument("--verbose", action="store_true", help="Echo each sub-command")
 
     # --- skill (install the agent-facing half) ---
@@ -1486,7 +1495,8 @@ def _cmd_batch(args) -> Optional[int]:
     else:
         text = sys.stdin.read()
 
-    entries = batch.parse_rows(text)
+    include_long = getattr(args, "include_long", False)
+    entries = batch.parse_rows(text, include_long=include_long)
     if args.limit:
         entries = entries[:args.limit]
     if not entries:
@@ -1500,12 +1510,20 @@ def _cmd_batch(args) -> Optional[int]:
     print("Found %d:" % len(entries))
     for i, (label, url) in enumerate(entries, 1):
         print("  %2d. %-14s %s" % (i, label or "(unlabelled)", url))
-    skipped = batch.skipped_links(text)
+    skipped = batch.skipped_links(text, include_long=include_long)
     if skipped:
-        print("\nNot batched (%d) -- batch only takes Reels / TikTok / Shorts:" % len(skipped))
+        print("\nNot batched (%d) -- batch takes Reels / TikTok / Shorts by default:"
+              % len(skipped))
         for url in skipped:
             print("      %s" % url)
-        print("  Long-form YouTube still works one at a time: reel-scout analyze <url>")
+        long_skipped = [u for u in skipped if batch.LONG_URL_RE.match(u)]
+        if long_skipped:
+            # The old line said "one at a time: reel-scout analyze <url>", which
+            # sent people to hand-roll a loop -- analyze already takes a list.
+            print("  Long-form YouTube (%d): add --include-long to batch them too, or run"
+                  % len(long_skipped))
+            print("  them in sequence without bundles: reel-scout analyze --file <list.txt>")
+            print("  (for a quick first pass add --skip-vision; re-run without it later)")
 
     caps = batch.probe()
     mode, msg = batch.resolve_mode(args.mode, caps)

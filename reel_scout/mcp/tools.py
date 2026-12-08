@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -132,7 +133,11 @@ def list_tools() -> List[Dict[str, Any]]:
                 "only when you need to cut on a timecode. `transcript.script_mix` is "
                 "non-null (with a `transcript.warning`) when the stored text mixes "
                 "traditional and simplified Chinese: a keyword search then misses "
-                "whichever half the query is not written in."
+                "whichever half the query is not written in. For long videos "
+                "(talks, interviews) do not read it all at once: start with "
+                "`fields: [\"analysis\", \"score\"]`, then read a window with "
+                "`start_sec` / `end_sec` (cuts transcript, segments, keyframes and "
+                "the analysis timeline to that range)."
             ),
             "inputSchema": {
                 "type": "object",
@@ -154,6 +159,28 @@ def list_tools() -> List[Dict[str, Any]]:
                         "description": (
                             "Cap on keyframe records returned; 0 means no cap. "
                             "`keyframes_truncated` reports whether any were dropped."
+                        ),
+                    },
+                    "start_sec": {
+                        "type": "number",
+                        "description": (
+                            "Window start (seconds). With start_sec and/or end_sec "
+                            "the transcript text, segments, keyframes and "
+                            "analysis timeline are cut to the window -- read a long "
+                            "video a slice at a time instead of all of it."
+                        ),
+                    },
+                    "end_sec": {
+                        "type": "number",
+                        "description": "Window end (seconds). See start_sec.",
+                    },
+                    "fields": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": list(_SHOW_FIELDS)},
+                        "description": (
+                            "Return only these blocks (`video` is always included). "
+                            "E.g. [\"analysis\", \"score\"] for an overview without "
+                            "the transcript. Default: all."
                         ),
                     },
                 },
@@ -340,7 +367,8 @@ def list_tools() -> List[Dict[str, Any]]:
                     "urls": {
                         "type": "array", "items": {"type": "string"},
                         "description": "The links the user pasted. Instagram reels, "
-                                       "TikTok, YouTube Shorts; anything else is ignored.",
+                                       "TikTok, YouTube Shorts (plus long-form YouTube "
+                                       "with include_long); anything else is ignored.",
                     },
                     "text": {
                         "type": "string",
@@ -356,6 +384,13 @@ def list_tools() -> List[Dict[str, Any]]:
                     "file": {
                         "type": "string",
                         "description": "A local .txt/.csv on the machine running this server.",
+                    },
+                    "include_long": {
+                        "type": "boolean",
+                        "description": "Also batch long-form YouTube (watch?v=, /live/). "
+                                       "Off by default: a reel list often carries a "
+                                       "reference link to an hours-long talk. Long items "
+                                       "run under a 6h per-item timeout, not 30 min.",
                     },
                     "mode": {"type": "string", "enum": ["full", "agent", "transcript"]},
                     "out": {"type": "string",
@@ -857,6 +892,9 @@ def _tool_list_videos(args: Dict[str, Any]) -> Dict[str, Any]:
 # to hooks_json on all 99 analysed rows (2026-08-08) — not because the names look
 # alike. Everything NOT listed here (timeline / content_type / content_structure /
 # measured) exists nowhere else and must survive.
+#: Blocks `show_video(fields=...)` can select. `video` is always returned.
+_SHOW_FIELDS = ("transcript", "analysis", "score", "keyframes")
+
 _FULL_PROJECTED_KEYS = ("summary", "topics", "style", "engagement_signals", "hook")
 
 
@@ -884,6 +922,42 @@ def _round_confidences(segments):
     return out
 
 
+def _parse_window(args: Dict[str, Any]):
+    """(start, end, error). Both None when no window was asked for."""
+    raw_start, raw_end = args.get("start_sec"), args.get("end_sec")
+    if raw_start is None and raw_end is None:
+        return None, None, None
+    try:
+        start = float(raw_start) if raw_start is not None else 0.0
+        end = float(raw_end) if raw_end is not None else float("inf")
+    except (TypeError, ValueError):
+        return None, None, "start_sec / end_sec must be numbers"
+    if start < 0 or end <= start:
+        return None, None, "need 0 <= start_sec < end_sec"
+    return start, end, None
+
+
+def _overlaps(a: float, b: float, start: float, end: float) -> bool:
+    return b > start and a < end
+
+
+_TIMELINE_RANGE = re.compile(r"(\d+(?:\.\d+)?)\s*s?\s*[-–~]\s*(\d+(?:\.\d+)?)")
+
+
+def _window_timeline(timeline: Any, start: float, end: float) -> Any:
+    """Timeline entries overlapping the window. Entries whose timestamp does not
+    parse as "<a>-<b>s" are kept: dropping them would hide data, not trim it."""
+    if not isinstance(timeline, list):
+        return timeline
+    out = []
+    for item in timeline:
+        ts = item.get("timestamp") if isinstance(item, dict) else None
+        m = _TIMELINE_RANGE.search(str(ts or ""))
+        if m is None or _overlaps(float(m.group(1)), float(m.group(2)), start, end):
+            out.append(item)
+    return out
+
+
 def _tool_show_video(args: Dict[str, Any]) -> Dict[str, Any]:
     video_id = args.get("video_id", "")
     if not video_id:
@@ -893,6 +967,18 @@ def _tool_show_video(args: Dict[str, Any]) -> Dict[str, Any]:
         max_keyframes = int(args.get("max_keyframes", 12))
     except (TypeError, ValueError):
         max_keyframes = 12
+    w_start, w_end, w_err = _parse_window(args)
+    if w_err:
+        return _error_result(w_err)
+    windowed = w_start is not None
+    fields = args.get("fields")
+    if fields is not None:
+        if not isinstance(fields, list) or any(f not in _SHOW_FIELDS for f in fields):
+            return _error_result("fields must be a list drawn from: %s"
+                                 % ", ".join(_SHOW_FIELDS))
+        wanted = set(fields)
+    else:
+        wanted = set(_SHOW_FIELDS)
 
     config.ensure_dirs()
     conn = db.init_db()
@@ -954,6 +1040,16 @@ def _tool_show_video(args: Dict[str, Any]) -> Dict[str, Any]:
             warning = db.script_mix_warning(payload["transcript"]["script_mix"])
             if warning:
                 payload["transcript"]["warning"] = warning
+            if windowed:
+                inside = [seg for seg in segments
+                          if _overlaps(float(seg.get("start", 0) or 0),
+                                       float(seg.get("end", 0) or 0), w_start, w_end)]
+                # text_full is the whole video; in a window it is rebuilt from
+                # the segments that overlap, which is the point of asking.
+                payload["transcript"]["text_full"] = " ".join(
+                    (seg.get("text") or "").strip() for seg in inside).strip()
+                payload["transcript"]["window_segment_count"] = len(inside)
+                segments = inside
             if include_segments:
                 payload["transcript"]["segments"] = _round_confidences(segments)
         if analysis is not None:
@@ -970,6 +1066,16 @@ def _tool_show_video(args: Dict[str, Any]) -> Dict[str, Any]:
                 # dropping it outright would lose data. Stripping just the
                 # projected keys is the version that costs nothing.
                 "full": _strip_projected(json.loads(analysis["full_json"] or "{}")),
+            }
+            full = payload["analysis"]["full"]
+            if windowed and isinstance(full, dict) and "timeline" in full:
+                full["timeline"] = _window_timeline(full["timeline"], w_start, w_end)
+        if windowed:
+            keyframes = [kf for kf in keyframes
+                         if w_start <= float(kf["timestamp_sec"] or 0) < w_end]
+            payload["window"] = {
+                "start_sec": w_start,
+                "end_sec": None if w_end == float("inf") else w_end,
             }
         kept = keyframes if max_keyframes <= 0 else keyframes[:max_keyframes]
         payload["keyframes_total"] = len(keyframes)
@@ -990,6 +1096,12 @@ def _tool_show_video(args: Dict[str, Any]) -> Dict[str, Any]:
                     "objects": json.loads(keyframe["objects_json"] or "[]"),
                 }
             )
+        for block in _SHOW_FIELDS:
+            if block not in wanted:
+                payload.pop(block, None)
+                if block == "keyframes":
+                    payload.pop("keyframes_total", None)
+                    payload.pop("keyframes_truncated", None)
         return _text_result(payload)
     finally:
         conn.close()
@@ -1380,13 +1492,15 @@ def _batch_entries_from_args(args: Dict[str, Any]):
         except OSError as exc:
             return None, _error_result("could not read %s: %s" % (args["file"], exc))
 
-    entries = batch_mod.parse_rows(text)
+    entries = batch_mod.parse_rows(text, include_long=bool(args.get("include_long")))
     limit = int(args.get("limit", 0) or 0)
     if limit:
         entries = entries[:limit]
     if not entries:
         return None, _error_result(
-            "no Instagram / TikTok / YouTube Shorts links found in that input")
+            "no Instagram / TikTok / YouTube Shorts links found in that input"
+            + ("" if args.get("include_long") else
+               " (long-form YouTube watch?v= / live links need include_long=true)"))
     return entries, None
 
 
