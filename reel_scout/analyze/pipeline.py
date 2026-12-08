@@ -488,6 +488,13 @@ def _process_single(
               "fabricated 0.0 row is written. Nothing was deleted.", file=sys.stderr)
         raise validity.InvalidMediaError(video_id, bad)
 
+    # How many keyframes gained a description in *this* run. Non-zero on a
+    # second pass after `--skip-vision` (transcript first, visuals later), and
+    # that is the signal the merge step below needs: the stored analysis was
+    # built without these frames, and skipping it as "already done" left the
+    # summary, hook and style transcript-only forever.
+    newly_described = [0]
+
     if options.skip_vision:
         print("  Skipping VLM descriptions — %d keyframe(s) extracted and waiting "
               "for `reel-scout ingest vision`" % len(frames))
@@ -503,6 +510,7 @@ def _process_single(
             print("  Vision descriptions already present")
         else:
             def _persist(kf_id, desc, model):
+                newly_described[0] += 1
                 db.save_vision_description(
                     conn, kf_id,
                     description=desc.description,
@@ -700,7 +708,13 @@ def _process_single(
 
     # Step 4: Merge analysis
     existing_analysis = db.get_analysis(conn, video_id)
-    if existing_analysis:
+    remerged = False
+    if existing_analysis and newly_described[0] and not _agent_written(existing_analysis):
+        print("  Re-merging analysis: %d keyframe description(s) added since it "
+              "was built" % newly_described[0])
+        merge_analysis(conn, video_id)
+        remerged = True
+    elif existing_analysis:
         print("  Skipping analysis (already done)")
         # Retrofit §4E measured metrics into a pre-existing analysis: merge is
         # skipped here, so without this a re-analyzed (pre-§4E) video would store
@@ -722,7 +736,7 @@ def _process_single(
     # Step 5: Scoring (optional)
     if getattr(options, 'score', False):
         existing_score = db.get_score(conn, video_id)
-        if existing_score:
+        if existing_score and not remerged:
             print("  Skipping scoring (already done)")
         else:
             print("  Scoring...")
@@ -731,5 +745,24 @@ def _process_single(
             print("  Score: %.1f (hook=%.1f visual=%.1f pacing=%.1f structure=%.1f)" % (
                 score.overall, score.hook_strength, score.visual_storytelling,
                 score.pacing, score.structure))
+    elif remerged and db.get_score(conn, video_id):
+        # The stored score was judged on the transcript-only analysis. Not
+        # re-scored without --score (it is a separate, larger model), but not
+        # left looking current either.
+        print("  Note: the stored score predates the visual layer -- "
+              "re-score with: reel-scout score %s" % video_id)
 
     return video_id
+
+
+def _agent_written(analysis_row) -> bool:
+    """True when the stored analysis came from `ingest analysis` (an agent).
+
+    Re-merging would overwrite a reviewed agent analysis with the local LLM's,
+    so a backfilled visual layer leaves that one alone.
+    """
+    try:
+        data = json.loads(analysis_row["full_json"] or "{}")
+    except (ValueError, TypeError):
+        return False
+    return str(data.get("_source", "")).startswith("agent:")

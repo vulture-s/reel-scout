@@ -8,6 +8,7 @@ analysis to another is the worst outcome this command has.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import time
@@ -763,3 +764,82 @@ def test_two_runs_in_the_same_second_do_not_share_an_archive_name(tmp_path, monk
     a = batch._archive_manifest(str(tmp_path), {"done": []})
     b = batch._archive_manifest(str(tmp_path), {"done": []})
     assert a != b and os.path.exists(a) and os.path.exists(b)
+
+
+# --- long-form YouTube (opt-in) ----------------------------------------------
+
+LONG_MIX = (
+    "talk https://www.youtube.com/watch?v=UbXCpVg_VQU&t=30s\n"
+    "live https://youtube.com/live/abcDEF12345\n"
+    "reel https://www.instagram.com/reel/AAA111/\n"
+)
+
+
+def test_long_form_youtube_is_batchable_with_include_long():
+    assert [u for _, u in batch.parse_rows(LONG_MIX)] == [
+        "https://www.instagram.com/reel/AAA111/"]
+    got = batch.parse_rows(LONG_MIX, include_long=True)
+    assert got == [
+        ("talk", "https://www.youtube.com/watch?v=UbXCpVg_VQU&t=30s"),
+        ("live", "https://youtube.com/live/abcDEF12345"),
+        ("reel", "https://www.instagram.com/reel/AAA111/"),
+    ]
+    assert batch.skipped_links(LONG_MIX, include_long=True) == []
+
+
+def test_long_form_items_get_the_long_analyze_timeout(temp_db, tmp_path, monkeypatch):
+    from reel_scout import config
+    seen = {}
+
+    def _fake(cmd, verbose, timeout=None):
+        if "analyze" in cmd:
+            seen[cmd[cmd.index("analyze") + 1]] = timeout
+        return 0
+
+    monkeypatch.setattr(batch, "_run", _fake)
+    monkeypatch.setattr(batch, "_video_ids", lambda conn: set())
+    monkeypatch.setattr(batch, "resolve_video_id", lambda conn, before, url: "vid-1")
+    monkeypatch.setattr(batch, "needs_completion", lambda conn, vid: False)
+    monkeypatch.setattr(batch, "has_score", lambda conn, vid: False)
+    long_url = "https://www.youtube.com/watch?v=UbXCpVg_VQU"
+    share = "https://youtu.be/UbXCpVg_VQU"
+    short = "https://www.youtube.com/shorts/Daedu4_rr9U"
+    batch.run_batch([("a", long_url), ("b", share), ("c", short)],
+                    str(tmp_path), "transcript", score=False)
+    assert seen[long_url] == config.BATCH_LONG_ANALYZE_TIMEOUT
+    assert seen[share] == config.BATCH_LONG_ANALYZE_TIMEOUT
+    assert seen[short] == config.BATCH_ANALYZE_TIMEOUT
+    assert config.BATCH_LONG_ANALYZE_TIMEOUT > config.BATCH_ANALYZE_TIMEOUT
+
+
+def test_cli_batch_names_the_long_form_commands(tmp_path, capsys, monkeypatch):
+    from reel_scout import cli
+    src = tmp_path / "q.txt"
+    src.write_text(LONG_MIX, encoding="utf-8")
+    monkeypatch.setattr(batch, "probe", lambda: {"vlm": True, "whisper": True})
+    try:
+        cli.main(["batch", "--file", str(src), "--dry-run"])
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    assert "--include-long" in out
+    assert "reel-scout analyze --file" in out
+
+    try:
+        cli.main(["batch", "--file", str(src), "--dry-run", "--include-long"])
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    assert "Found 3:" in out
+    assert "Not batched" not in out
+
+
+def test_mcp_batch_entries_honour_include_long():
+    from reel_scout.mcp import tools
+    entries, err = tools._batch_entries_from_args({"text": LONG_MIX})
+    assert err is None and len(entries) == 1
+    entries, err = tools._batch_entries_from_args({"text": LONG_MIX, "include_long": True})
+    assert err is None and len(entries) == 3
+    entries, err = tools._batch_entries_from_args(
+        {"urls": ["https://www.youtube.com/watch?v=UbXCpVg_VQU"]})
+    assert entries is None and "include_long" in json.dumps(err)

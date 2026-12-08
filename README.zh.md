@@ -115,6 +115,14 @@ reel-scout analyze "<url>" --score                 # 跑完順便評分
 reel-scout analyze "<url>" --resume                # 續跑中斷的批次
 ```
 
+**長片（演講、訪談，15 分鐘以上）：先逐字稿、視覺之後再補。**
+`analyze <url> --skip-vision` 會下載、轉錄、抽關鍵影格，並先合出一份只有逐字稿的分析；
+之後再跑一次 `analyze <url>`，會沿用已下載的檔案、逐字稿與關鍵影格，只補影格描述，
+並把分析重新合併（加 `--score` 會一併重新評分；agent 用 `ingest analysis` 寫入的分析不會被覆蓋）。
+一串長片 YouTube 連結：`analyze --file list.txt` 依序跑，或 `batch --file list.txt --include-long`
+產出 bundle（長片每支的逾時是 6 小時 `BATCH_LONG_ANALYZE_TIMEOUT`，不是 30 分鐘）。
+MCP 的 `show_video` 可帶 `start_sec` / `end_sec` / `fields`，長片可以一段一段讀。
+
 ---
 
 ## Instagram 連結

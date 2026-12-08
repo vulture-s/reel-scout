@@ -102,6 +102,19 @@ reel-scout export --format json -o ./export
 reel-scout config check
 ```
 
+**Long videos (talks, interviews, 15 min+): transcript first, visuals later.**
+`analyze <url> --skip-vision` downloads, transcribes, extracts keyframes and
+merges a transcript-only analysis -- the slow VLM pass is the part you skip.
+Run `analyze <url>` again later and it reuses the download, the transcript and
+the keyframes, describes the frames, and re-merges the analysis with the visual
+layer (re-scored too under `--score`; an analysis written by an agent via
+`ingest analysis` is left alone). A list of long-form YouTube links runs in
+sequence with `analyze --file list.txt`, or as bundles with
+`batch --file list.txt --include-long` (long items get a 6h per-item timeout,
+`BATCH_LONG_ANALYZE_TIMEOUT`, instead of 30 min). Over MCP, `show_video` takes
+`start_sec` / `end_sec` / `fields` so a long record can be read a window at a
+time.
+
 `inspect` starts a small local web app for one clip and opens it in the browser.
 The **video player is the single source of truth**: a **waveform** (ffmpeg peaks,
 cached) with a click-to-seek playhead, a **keyframe filmstrip**, and the
