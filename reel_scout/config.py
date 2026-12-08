@@ -423,6 +423,18 @@ OCR_LANG = os.getenv("OCR_LANG", "chi_tra+eng")
 SHOT_METRICS_ENABLED = os.getenv("SHOT_METRICS_ENABLED", "true").lower() in ("true", "1", "yes")
 # Scene-change score threshold for counting a hard cut (matches keyframe scene mode).
 SHOT_SCENE_THRESHOLD = float(os.getenv("SHOT_SCENE_THRESHOLD", "0.3"))
+# Gradual transitions (dissolves / fades), which the scene filter cannot see.
+# See shots.gradual_cut_times for the method; the values are from synthetic
+# xfade / pan / zoom clips (tests/test_gradual_transitions.py).
+SHOT_GRADUAL_ENABLED = os.getenv("SHOT_GRADUAL_ENABLED", "true").lower() in ("true", "1", "yes")
+SHOT_GRADUAL_FPS = float(os.getenv("SHOT_GRADUAL_FPS", "4"))
+SHOT_GRADUAL_WINDOWS_SEC = os.getenv("SHOT_GRADUAL_WINDOWS_SEC", "1.0,2.0")
+SHOT_GRADUAL_MIN_DIFF = float(os.getenv("SHOT_GRADUAL_MIN_DIFF", "0.08"))
+SHOT_GRADUAL_STEADY_RATIO = float(os.getenv("SHOT_GRADUAL_STEADY_RATIO", "3.0"))
+SHOT_GRADUAL_STEADY_STEP = float(os.getenv("SHOT_GRADUAL_STEADY_STEP", "0.06"))
+# The scene pass decodes the whole file: budget = max(MIN, duration * PER_SEC).
+SHOT_PASS_TIMEOUT_MIN = float(os.getenv("SHOT_PASS_TIMEOUT_MIN", "180"))
+SHOT_PASS_TIMEOUT_PER_SEC = float(os.getenv("SHOT_PASS_TIMEOUT_PER_SEC", "0.5"))
 # `style.pacing` bands, in measured cuts/min. The merge LLM writes that label
 # before the measurement is folded in, and across 220 short clips (2026-10-29)
 # its label was noise: 84% "medium", and the clips it called "slow" averaged

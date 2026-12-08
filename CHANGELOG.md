@@ -4,6 +4,23 @@
 
 ### Fixed
 
+- **Dissolves and fades are counted as cuts.** ffmpeg's scene score measures
+  how much more a frame changed than the previous one, so a dissolve -- the
+  same change spread evenly over the fade -- cancels itself out: a 1.5s
+  `xfade=fade` peaked at 0.07 against the 0.3 threshold, and a clip with
+  obvious scene changes measured 0 cuts. The shot pass now splits the same
+  decode into a 16x16 gray side stream (4 fps) and counts a transition where
+  the picture changes across a 1s or 2s window while both sides hold still;
+  pans and zooms never hold still and are not counted. Hard cuts are found
+  exactly as before and win over a gradual detection nearby.
+  `ShotMetrics.gradual_count` says how many cuts were gradual (not stored:
+  the shots table has no column for it). Off with `SHOT_GRADUAL_ENABLED=0`.
+  Existing shot tables are not re-measured.
+- **The shot pass no longer times out on long videos.** Its ffmpeg budget was
+  a flat 180s, so a 15-140 min video's pass timed out and the clip read as "no
+  measured pacing". It is now `max(SHOT_PASS_TIMEOUT_MIN, duration *
+  SHOT_PASS_TIMEOUT_PER_SEC)` (180s, 0.5).
+
 - **MCP server refuses to run on mixed old/new code after a mid-session
   update.** The server lives as long as the client session and most handlers
   import their modules lazily, so pulling a new version while it ran made the
