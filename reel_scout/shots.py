@@ -57,6 +57,128 @@ class ShotMetrics:
     cuts_per_minute: float
     avg_shot_sec: float
     duration_sec: Optional[float] = None
+    #: How many of the cuts behind shot_count are gradual transitions
+    #: (dissolves / fades) rather than hard cuts. In-memory only: the shots
+    #: table has no column for it and adding one is a schema bump.
+    gradual_count: int = 0
+
+
+# --- gradual transitions -----------------------------------------------------
+#
+# ffmpeg's scene score is roughly min(mafd, |mafd - prev_mafd|): it measures
+# how much MORE this frame changed than the last one did. A hard cut is one
+# frame of large change, so it scores high. A dissolve spreads the same change
+# over every frame of the fade, each changing about as much as the one before,
+# so the score cancels itself out: a 1.5s xfade between two unrelated sources
+# peaked at 0.07 against the 0.3 threshold (the hard cut between the same two
+# sources: 0.41). No threshold or frame rate on that filter fixes it.
+#
+# So the same decode also feeds a tiny grayscale side stream (GRADUAL_FPS,
+# GRADUAL_SIZE x GRADUAL_SIZE) and the comparison is made here, across a
+# window: the picture one window (SHOT_GRADUAL_WINDOWS_SEC) before a point against the one after
+# it. That catches a fade, and also a pan or a zoom, which change the picture
+# over a second just as much -- the difference is that a pan keeps changing.
+# A transition is only counted where each side is steady on its own, i.e. the
+# change across the point is several times the change within either side.
+
+GRADUAL_SIZE = 16
+
+
+def _frame_diff(a: bytes, b: bytes) -> float:
+    """Mean absolute difference of two gray frames, 0..1."""
+    return sum(abs(x - y) for x, y in zip(a, b)) / (255.0 * max(1, len(a)))
+
+
+def _windows() -> List[float]:
+    out = []
+    for part in str(config.SHOT_GRADUAL_WINDOWS_SEC).split(","):
+        try:
+            v = float(part)
+        except ValueError:
+            continue
+        if v > 0:
+            out.append(v)
+    return out or [1.0]
+
+
+def _transitions_at_window(frames: Sequence[bytes], w: int) -> List[float]:
+    """Centre sample index of each transition found with half-window `w`."""
+    n = len(frames)
+    flagged: List[int] = []
+    for i in range(2 * w, n - 2 * w):
+        across = _frame_diff(frames[i - w], frames[i + w])
+        if across < config.SHOT_GRADUAL_MIN_DIFF:
+            continue
+        # Steadiness is the largest drift from the side's edge frame to any
+        # frame of that side, not just edge-to-edge: a pan over a repeating
+        # pattern can return to nearly the same picture after exactly one
+        # window, which an edge-to-edge check reads as "steady".
+        pre = max(_frame_diff(frames[i - 2 * w], frames[j])
+                  for j in range(i - 2 * w + 1, i - w + 1))
+        post = max(_frame_diff(frames[i + w], frames[j])
+                   for j in range(i + w + 1, i + 2 * w + 1))
+        if across < config.SHOT_GRADUAL_STEADY_RATIO * max(pre, post, 1e-6):
+            continue
+        # And no side may be moving step to step: a pan across a region
+        # boundary drifts slowly enough per window to pass the ratio, but it
+        # never stops moving.
+        steps = max(_frame_diff(frames[j], frames[j + 1])
+                    for j in list(range(i - 2 * w, i - w)) + list(range(i + w, i + 2 * w)))
+        if steps > config.SHOT_GRADUAL_STEADY_STEP:
+            continue
+        flagged.append(i)
+    # Every centre whose window straddles the transition is flagged, a plateau
+    # as wide as the window minus the fade. Its midpoint is the transition;
+    # its argmax is whichever end the sensor noise happens to favour.
+    centres: List[float] = []
+    run: List[int] = []
+    for i in flagged:
+        if run and i - run[-1] > 1:
+            centres.append((run[0] + run[-1]) / 2.0)
+            run = []
+        run.append(i)
+    if run:
+        centres.append((run[0] + run[-1]) / 2.0)
+    return centres
+
+
+def gradual_cut_times(raw: bytes, fps: Optional[float] = None,
+                      hard_cuts: Sequence[float] = ()) -> List[float]:
+    """Transition times found in a raw gray side stream, minus the hard cuts.
+
+    `raw` is GRADUAL_SIZE*GRADUAL_SIZE bytes per sample at `fps`. Pure, so it
+    unit-tests without ffmpeg. Tried at every SHOT_GRADUAL_WINDOWS_SEC (a fade
+    longer than the window spills into the "steady" sides and is rejected, so
+    one window cannot serve both a 0.5s and a 2s dissolve). Ascending seconds.
+    """
+    fps = fps or config.SHOT_GRADUAL_FPS
+    size = GRADUAL_SIZE * GRADUAL_SIZE
+    frames = [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+    found: List[Tuple[float, float]] = []  # (time, tolerance)
+    for win in _windows():
+        w = max(1, int(round(win * fps)))
+        for c in _transitions_at_window(frames, w):
+            found.append((c / fps, win + 1.0 / fps))
+    found.sort()
+    out: List[float] = []
+    for t, tol in found:
+        if any(abs(t - h) <= tol for h in hard_cuts):
+            continue  # the hard-cut path already counted it
+        if out and t - out[-1] <= tol:
+            continue  # the same transition seen at another window
+        out.append(t)
+    return out
+
+
+def shot_pass_timeout(duration_sec: float) -> float:
+    """The scene pass decodes the whole file, so its budget scales with length.
+
+    A flat 180s covered short clips and silently dropped the shot table of
+    anything long enough to need more than 180s to decode (a 15-140 min talk):
+    the pass timed out and the clip read as "no measured pacing".
+    """
+    return max(config.SHOT_PASS_TIMEOUT_MIN,
+               float(duration_sec or 0) * config.SHOT_PASS_TIMEOUT_PER_SEC)
 
 
 def _probe_duration(video_path: str) -> Optional[float]:
@@ -434,26 +556,55 @@ def compute_shot_table(
         return None
 
     threshold = config.SHOT_SCENE_THRESHOLD if scene_threshold is None else scene_threshold
-    cmd = [
-        config.FFMPEG_BIN,
-        "-i", video_path,
-        "-vf", "select='gt(scene,%g)',showinfo" % threshold,
-        "-an",
-        "-f", "null",
-        "-",
-    ]
+    gradual = config.SHOT_GRADUAL_ENABLED
+    if gradual:
+        # One decode, two branches: the hard-cut showinfo path exactly as
+        # before, and the tiny gray side stream on stdout for dissolves. The
+        # cuts branch ends in `nullsink` rather than a second `-f null`
+        # output: with two outputs ffmpeg exits non-zero when one of them
+        # receives no frames, which is every clip without a hard cut.
+        cmd = [
+            config.FFMPEG_BIN,
+            "-i", video_path,
+            "-filter_complex",
+            "[0:v]split=2[a][b];"
+            "[a]select='gt(scene,%g)',showinfo,nullsink;"
+            "[b]fps=%g,scale=%d:%d:flags=area,format=gray[side]"
+            % (threshold, config.SHOT_GRADUAL_FPS, GRADUAL_SIZE, GRADUAL_SIZE),
+            "-map", "[side]", "-an", "-f", "rawvideo", "pipe:1",
+        ]
+    else:
+        cmd = [
+            config.FFMPEG_BIN,
+            "-i", video_path,
+            "-vf", "select='gt(scene,%g)',showinfo" % threshold,
+            "-an",
+            "-f", "null",
+            "-",
+        ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        result = subprocess.run(cmd, capture_output=True,
+                                timeout=shot_pass_timeout(duration))
     except (OSError, subprocess.SubprocessError) as e:
         _skip("ffmpeg scene pass could not run: %s" % e)
         return None
+    stderr = result.stderr
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    stderr = stderr or ""
     # A nonzero exit (corrupt/unreadable video) means the scene pass never ran —
     # returning it as a 0-cut clip would fabricate shot_count=1. Emit None instead.
     if result.returncode != 0:
-        tail = [ln.strip() for ln in (result.stderr or "").splitlines() if ln.strip()]
+        tail = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
         _skip("ffmpeg scene pass exited %s%s" % (
             result.returncode, (": %s" % tail[-1]) if tail else ""))
         return None
 
-    cut_times = parse_cut_times(result.stderr)
-    return metrics_from_cuts(len(cut_times), duration), shots_from_cuts(cut_times, duration)
+    cut_times = parse_cut_times(stderr)
+    soft: List[float] = []
+    if gradual and isinstance(result.stdout, bytes):
+        soft = gradual_cut_times(result.stdout, config.SHOT_GRADUAL_FPS, cut_times)
+    all_cuts = sorted(cut_times + soft)
+    metrics = metrics_from_cuts(len(all_cuts), duration)
+    metrics.gradual_count = len(soft)
+    return metrics, shots_from_cuts(all_cuts, duration)

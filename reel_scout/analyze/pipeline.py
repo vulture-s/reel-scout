@@ -632,8 +632,10 @@ def _process_single(
                         audio_energy=energy,
                     )
                     if sm:
-                        print("  Shot metrics: %.2f cuts/min, %d shots" % (
-                            sm.cuts_per_minute, sm.shot_count))
+                        print("  Shot metrics: %.2f cuts/min, %d shots%s" % (
+                            sm.cuts_per_minute, sm.shot_count,
+                            (" (%d via dissolve/fade)" % sm.gradual_count)
+                            if getattr(sm, "gradual_count", 0) else ""))
                     # The spans behind that count. Written from the same pass, so
                     # the table and the aggregate cannot describe different clips.
                     if shot_spans:
