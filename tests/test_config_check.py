@@ -115,3 +115,23 @@ def test_zh_convert_check_skipped_when_off(monkeypatch):
     _patch_probes(monkeypatch)
     monkeypatch.setattr(config, "ZH_CONVERT", "off")
     assert "zh convert" not in _names(cli._run_config_checks())
+
+
+def test_omlx_probe_hits_models_route_not_bare_base(monkeypatch):
+    # The mlx-vision server 404s on the bare /v1 but serves /v1/models; probing
+    # the base made batch refuse every run with "VLM reachable: no".
+    calls = _patch_probes(monkeypatch)
+    monkeypatch.setattr(config, "VLM_BACKEND", "omlx")
+    monkeypatch.setattr(config, "LLM_BACKEND", "omlx")
+    monkeypatch.setattr(config, "OMLX_BASE_URL", "http://omlx.test:8010/v1/")
+    cli._run_config_checks()
+    assert "http://omlx.test:8010/v1/models" in calls["urls"]
+    assert "http://omlx.test:8010/v1/" not in calls["urls"]
+
+
+def test_ollama_probe_unchanged(monkeypatch):
+    calls = _patch_probes(monkeypatch)
+    monkeypatch.setattr(config, "VLM_BACKEND", "ollama")
+    monkeypatch.setattr(config, "OLLAMA_BASE_URL", "http://ollama.test:11434")
+    cli._run_config_checks()
+    assert "http://ollama.test:11434" in calls["urls"]
