@@ -2297,6 +2297,21 @@ def _probe_cmd(cmd, timeout=5):
         return False, str(e)
 
 
+def _health_url(backend, base_url):
+    """The URL that proves a backend is up, not just its base URL.
+
+    omlx-style servers are OpenAI-compatible: the base ends in ``/v1`` and only
+    the routes under it answer. Some (the mlx-vision server on :8010) return 404
+    for the bare ``/v1``, which made `config check` -- and therefore `batch`,
+    which reads the same check -- call a running, model-loaded VLM unreachable
+    and refuse to analyze anything. ``/v1/models`` is the route every
+    OpenAI-compatible server serves.
+    """
+    if backend == "omlx":
+        return base_url.rstrip("/") + "/models"
+    return base_url
+
+
 def _probe_http(url, timeout=3):
     import urllib.request
     try:
@@ -2367,7 +2382,8 @@ def _run_config_checks():
                                           "as received (pip install \"reel-scout[zh]\")")))
 
     vlm_url = config.OMLX_BASE_URL if config.VLM_BACKEND == "omlx" else config.OLLAMA_BASE_URL
-    checks.append(("VLM (%s)" % config.VLM_BACKEND, *_probe_http(vlm_url)))
+    checks.append(("VLM (%s)" % config.VLM_BACKEND,
+                   *_probe_http(_health_url(config.VLM_BACKEND, vlm_url))))
 
     # LLM reachability keyed off LLM_BACKEND (previously never checked as such).
     llm_url = {
@@ -2376,7 +2392,8 @@ def _run_config_checks():
         "openclaw": config.OPENCLAW_BASE_URL,
     }.get(config.LLM_BACKEND)
     if llm_url:
-        checks.append(("LLM (%s)" % config.LLM_BACKEND, *_probe_http(llm_url)))
+        checks.append(("LLM (%s)" % config.LLM_BACKEND,
+                       *_probe_http(_health_url(config.LLM_BACKEND, llm_url))))
     else:
         checks.append(("LLM (%s)" % config.LLM_BACKEND, False, "unknown backend"))
 
