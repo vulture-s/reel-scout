@@ -118,6 +118,7 @@ download modest, or rely on subtitle-first when the source has native subtitles.
 | `MICRO_SHOT_SEC` / `MICRO_RUN_MIN` | `0.2` / `3` | Flash runs (strobe / stop-motion): counted once in `segment_count` and in keyframe-cap growth. |
 | `OCR_ENABLED` / `OCR_ENGINE` | `true` / `vlm` | §4F on-screen text; `tesseract` opt-in (needs the `ocr` extra). |
 | `IG_COOKIES_FILE` | — | Instagram cookies for gated content. |
+| `YT_COOKIES_FILE` | — | YouTube cookies, for when YouTube answers "Sign in to confirm you're not a bot". Sent only to YouTube, as a throwaway copy per yt-dlp call. |
 | `LLM_BACKEND` / `VLM_BACKEND` / `WHISPER_BACKEND` | `omlx`/`omlx`/`auto` | Inference backends. |
 | `REEL_SCOUT_ZH_CONVERT` / `REEL_SCOUT_ZH_HOTWORDS` | `s2twp` / — | Source Simplified→Traditional conversion (`s2twp`/`s2tw`/`off`, needs the `zh` extra) for inspire's analysis copy and for Simplified transcripts / subtitles as they are saved (original kept in `transcripts.text_full_original`), plus a YAML/JSON hotword table applied after OpenCC. |
 | `INSPIRE_NAME_RETRIES` | `2` | inspire re-asks on a real-name miss at most this many times (0 = check only). |

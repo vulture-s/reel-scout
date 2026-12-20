@@ -274,6 +274,22 @@ def ig_cookies_file() -> str:
     return os.path.expanduser(path) if path else ""
 
 
+# YouTube sometimes answers with "Sign in to confirm you're not a bot" for
+# every format; a logged-in cookie jar passes it. It is intermittent per IP:
+# on 2026-12-20 (M2 Max) five Shorts failed that way and all five succeeded
+# when re-run with a jar, yet a few hours later the same machine fetched
+# metadata logged-out. So this is opt-in, not a requirement.
+# Separate from IG_COOKIES_FILE so a YouTube jar is never sent to Instagram
+# (or the reverse); the two may still point at the same file.
+YT_COOKIES_FILE = os.getenv("YT_COOKIES_FILE", "")
+
+
+def yt_cookies_file() -> str:
+    """The YouTube cookies path in effect *now* (live env wins, as above)."""
+    path = os.environ.get("YT_COOKIES_FILE", YT_COOKIES_FILE) or ""
+    return os.path.expanduser(path) if path else ""
+
+
 def check_cookies_path(path: str) -> str:
     """Validate an explicitly passed cookies path; return it expanded.
 
@@ -509,6 +525,7 @@ def show() -> str:
         f"WHISPER_CHUNK_LENGTH: {WHISPER_CHUNK_LENGTH or '(default)'}",
         f"WHISPER_GUARD:        {WHISPER_GUARD_ENABLED}",
         f"IG_COOKIES_FILE:      {ig_cookies_file() or '(not set)'}",
+        f"YT_COOKIES_FILE:      {yt_cookies_file() or '(not set)'}",
         f"RATE_LIMIT_PER_MINUTE:{RATE_LIMIT_PER_MINUTE}",
         f"KEYFRAME_STRATEGY:    {KEYFRAME_STRATEGY}",
         f"KEYFRAME_MAX:         {KEYFRAME_MAX}",

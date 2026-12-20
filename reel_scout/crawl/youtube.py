@@ -38,6 +38,26 @@ _MIN_DOWNLOAD_TIMEOUT = 300
 _DOWNLOAD_TIMEOUT_PER_SEC = 0.1
 
 
+def _cookie_args() -> List[str]:
+    """`--cookies <private copy>` for yt-dlp when YT_COOKIES_FILE is set.
+
+    Resolved per invocation: every yt-dlp call gets its own throwaway copy,
+    because yt-dlp rewrites --cookies on exit and concurrent runs racing on
+    that rewrite destroy the jar (see ytdlp.private_cookie_copy). A configured
+    path that does not exist is reported, not raised: public videos often work
+    logged-out, but a silent skip would send the user to re-export cookies
+    that were never being sent.
+    """
+    path = config.yt_cookies_file()
+    if not path:
+        return []
+    if not os.path.exists(path):
+        warn("[youtube] YT_COOKIES_FILE does not exist, fetching without "
+             "cookies: %s" % path)
+        return []
+    return ["--cookies", ytdlp.private_cookie_copy(path)]
+
+
 def _download_timeout(duration) -> int:
     try:
         scaled = int(float(duration) * _DOWNLOAD_TIMEOUT_PER_SEC)
@@ -210,6 +230,7 @@ class YouTubeCrawler(BaseCrawler):
             "-o", output_template,
             "--no-playlist",
             "--remote-components", "ejs:github",
+            *_cookie_args(),
             "--", url,  # "--": a URL is never an option
         )
         try:
@@ -232,6 +253,7 @@ class YouTubeCrawler(BaseCrawler):
             "--dump-json",
             "--no-download",
             "--remote-components", "ejs:github",
+            *_cookie_args(),
             "--", url,  # "--": a URL is never an option
         )
         result = subprocess.run(
@@ -281,6 +303,7 @@ class YouTubeCrawler(BaseCrawler):
                 "-o", output_template,
                 "--no-playlist",
                 "--remote-components", "ejs:github",
+                *_cookie_args(),
                 *extra,
                 "--", url,  # "--": a URL is never an option
             )
@@ -402,6 +425,7 @@ class YouTubeCrawler(BaseCrawler):
             "--no-download",
             "--playlist-end", str(limit),
             "--remote-components", "ejs:github",
+            *_cookie_args(),
             "--", url,  # "--": a URL is never an option
         )
 
