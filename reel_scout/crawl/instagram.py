@@ -38,6 +38,18 @@ def _video_entries(stdout: str) -> List[Tuple[int, dict]]:
     return [(i, info) for i, info in parsed if info.get("formats") or info.get("url")]
 
 
+def slide_param(url: str) -> Optional[int]:
+    """N from ``?img_index=N`` when it names a later slide (N > 1), else None.
+
+    Slide 1 is the post itself: a video there is the first video, and a photo
+    there makes `download` fall back to the first video. A link with no index
+    means exactly that too, so the two forms are one clip.
+    """
+    m = re.search(r"[?&]img_index=(\d+)", url or "")
+    n = int(m.group(1)) if m else 0
+    return n if n > 1 else None
+
+
 def _pick_entry(entries: List[Tuple[int, dict]], url: str) -> int:
     """Position in *entries* of the slide the link points at, else 0."""
     m = re.search(r"[?&]img_index=(\d+)", url)
@@ -104,10 +116,12 @@ class InstagramCrawler(BaseCrawler):
         return bool(self._PROFILE_RE.search(url)) and not self._SINGLE_RE.search(url)
 
     def extract_id(self, url: str) -> str:
-        # Handle /p/CODE/, /reel/CODE/, /reels/CODE/
+        # Handle /p/CODE/, /reel/CODE/, /reels/CODE/. A later carousel slide is
+        # a clip of its own: CODE#N, the same shape Threads uses.
         m = self._SINGLE_RE.search(url)
         if m:
-            return m.group(1)
+            slide = slide_param(url)
+            return m.group(1) + ("#%d" % slide if slide else "")
         raise ValueError(f"Cannot extract Instagram post ID from: {url}")
 
     def download(self, url: str, output_dir: Optional[str] = None) -> VideoMeta:
@@ -117,8 +131,7 @@ class InstagramCrawler(BaseCrawler):
         limiter = get_limiter(self.platform)
         limiter.wait()
 
-        post_id = self.extract_id(url)
-        output_template = os.path.join(output_dir, f"ig_{post_id}.%(ext)s")
+        post_id = self.extract_id(url).partition("#")[0]
 
         # Build command with cookies if available
         base_cmd = list(ytdlp.base_cmd()) + _cookie_args()
@@ -152,9 +165,17 @@ class InstagramCrawler(BaseCrawler):
         # slide: the one the shared link points at (img_index), else the first.
         pick = _pick_entry(entries, url)
         playlist_index, info = entries[pick]
+        is_slide = len(entries) > 1 or bool(info.get("playlist_index"))
         if len(entries) > 1:
             print("  carousel with %d video slide(s); analyzing slide %d"
                   % (len(entries), playlist_index))
+        # The first video is the post; any other one is its own clip.
+        platform_id = post_id if pick == 0 else "%s#%d" % (post_id, playlist_index)
+        # Named after the slide that is actually fetched: with one name per post
+        # yt-dlp finds the first slide's file, says "already downloaded", and the
+        # second slide's row ends up holding the first one's video.
+        stem = "ig_%s_m%d" % (post_id, playlist_index) if is_slide else "ig_%s" % post_id
+        output_template = os.path.join(output_dir, stem + ".%(ext)s")
 
         # Download
         # Was a bare "bestvideo+bestaudio/best" -- no codec condition at all,
@@ -165,10 +186,10 @@ class InstagramCrawler(BaseCrawler):
             "--merge-output-format", "mp4",
             "-o", output_template,
         ]
-        if len(entries) > 1 or info.get("playlist_index"):
+        if is_slide:
             # A carousel slide, even a lone video among photos: without this
-            # every slide renders to the same ig_<post>.mp4 template, and the
-            # photo slides fail the whole download.
+            # every slide renders to the same output template, and the photo
+            # slides fail the whole download.
             dl_cmd += ["--playlist-items", str(playlist_index)]
         dl_cmd += ["--", url]  # "--": a URL is never an option
         result = subprocess.run(
@@ -177,7 +198,7 @@ class InstagramCrawler(BaseCrawler):
         if result.returncode != 0:
             raise RuntimeError(f"yt-dlp IG download failed: {ytdlp.format_error(result.stderr)}")
 
-        expected = os.path.join(output_dir, f"ig_{post_id}.mp4")
+        expected = os.path.join(output_dir, stem + ".mp4")
         file_path = expected if os.path.exists(expected) else ""
         file_size = os.path.getsize(file_path) if file_path else 0
 
@@ -208,7 +229,7 @@ class InstagramCrawler(BaseCrawler):
 
         return VideoMeta(
             platform=self.platform,
-            platform_id=post_id,
+            platform_id=platform_id,
             url=url,
             title=info.get("title", info.get("description", "")[:100]),
             uploader=info.get("uploader", info.get("uploader_id", "")),

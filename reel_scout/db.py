@@ -1299,9 +1299,50 @@ def get_video_by_url(conn: sqlite3.Connection, url: str) -> Optional[sqlite3.Row
     except (ImportError, ValueError, RuntimeError):
         # An unparseable URL is a miss, not a crash: this is a lookup.
         return None
-    return conn.execute(
-        "SELECT * FROM videos WHERE platform = ? AND platform_id = ?",
-        (platform, platform_id)).fetchone()
+    return _find_clip(conn, platform, platform_id, url)
+
+
+def _find_clip(conn: sqlite3.Connection, platform: str, platform_id: str,
+               url: str) -> Optional[sqlite3.Row]:
+    """The row holding this clip, however it was keyed when it was stored.
+
+    Every slide of an Instagram carousel used to share one row, keyed on the
+    bare post code. Such a row is still the analysis of one particular slide:
+    it has to be found again rather than fetched a second time, and it must not
+    be handed out -- or written over -- for any other slide. Its stored URL says
+    which slide that is (`?img_index=N`, or none for the first video).
+
+    So a bare code never goes with a later index in a row written today: a later
+    slide is `CODE#N`, and a first video reached through such a link `CODE#1`.
+    """
+    def keyed(pid: str) -> Optional[sqlite3.Row]:
+        return conn.execute(
+            "SELECT * FROM videos WHERE platform = ? AND platform_id = ?",
+            (platform, pid)).fetchone()
+
+    row = keyed(platform_id)
+    if platform != "instagram":
+        return row
+    from .crawl.instagram import slide_param
+
+    code, _, slide = platform_id.partition("#")
+    if slide:
+        if row is None:
+            row = keyed(code)
+            if row is not None and slide_param(row["url"]) != int(slide):
+                row = None
+    elif row is None or slide_param(row["url"]) not in (None, slide_param(url)):
+        row = keyed(code + "#1")
+    return row
+
+
+def _insta_key(platform_id: str, url: str, taken: bool) -> str:
+    """The key for a new Instagram row; see `_find_clip`."""
+    from .crawl.instagram import slide_param
+
+    if "#" not in platform_id and (taken or slide_param(url)):
+        return platform_id + "#1"
+    return platform_id
 
 
 def upsert_video(
@@ -1318,6 +1359,14 @@ def upsert_video(
 ) -> str:
     vid = _video_id(platform, platform_id)
     existing = get_video(conn, vid)
+    if platform == "instagram":
+        clip = _find_clip(conn, platform, platform_id, url)
+        if clip is not None:
+            vid = clip["id"]
+        else:
+            platform_id = _insta_key(platform_id, url, taken=existing is not None)
+            vid = _video_id(platform, platform_id)
+        existing = clip
     if existing:
         conn.execute(
             """UPDATE videos SET title=COALESCE(?,title), uploader=COALESCE(?,uploader),
