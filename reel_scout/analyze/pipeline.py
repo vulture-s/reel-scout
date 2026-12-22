@@ -708,7 +708,14 @@ def _process_single(
 
     # Step 4: Merge analysis
     existing_analysis = db.get_analysis(conn, video_id)
-    if existing_analysis:
+    # A stored reply that holds no analysis is not "already done", and a score
+    # judged on it is not either.
+    defect = existing_analysis and validity.stored_analysis_defect(existing_analysis)
+    remerged = bool(defect)
+    if defect:
+        print("  Stored analysis is unusable (%s) -- merging again..." % defect)
+        merge_analysis(conn, video_id)
+    elif existing_analysis:
         print("  Skipping analysis (already done)")
         # Retrofit §4E measured metrics into a pre-existing analysis: merge is
         # skipped here, so without this a re-analyzed (pre-§4E) video would store
@@ -730,7 +737,7 @@ def _process_single(
     # Step 5: Scoring (optional)
     if getattr(options, 'score', False):
         existing_score = db.get_score(conn, video_id)
-        if existing_score:
+        if existing_score and not remerged:
             print("  Skipping scoring (already done)")
         else:
             print("  Scoring...")

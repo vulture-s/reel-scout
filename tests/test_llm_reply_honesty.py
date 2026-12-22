@@ -26,7 +26,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reel_scout import db
+from reel_scout import db, ingest
 from reel_scout.analyze import merger
 from reel_scout.scorer import score_video
 
@@ -118,11 +118,22 @@ _TRUNCATED = '{"summary": "s", "topics": ["a"], "hook": {"opening_type": "questi
 _GOOD = json.dumps({"summary": "s", "topics": ["t"]})
 
 
+#: Valid JSON with no analysis in it. These used to be stored, and the clip
+#: marked analyzed, so no later run ever tried again.
+_NO_ANALYSIS = [
+    "{}",
+    '{"error": "not enough information"}',
+    '{"summary": "a clip", "error": "failed"}',
+    '{"summary": "  ", "topics": ["a"]}',
+    '{"topics": ["a"], "hook": {"opening_type": "none"}}',
+]
+
+
 @pytest.mark.parametrize("bad", [
     _TRUNCATED,
     "I'm sorry, I cannot analyze this video.",
     '[{"summary": "s"}]',
-])
+] + _NO_ANALYSIS)
 def test_a_merge_reply_with_no_usable_object_is_retried(bad):
     llm, err, analysis = _merge([bad, _GOOD])
     assert err is None
@@ -130,11 +141,23 @@ def test_a_merge_reply_with_no_usable_object_is_retried(bad):
     assert json.loads(analysis["full_json"])["topics"] == ["t"]
 
 
+@pytest.mark.parametrize("bad", _NO_ANALYSIS)
+def test_the_import_path_refuses_what_the_merge_refuses(bad):
+    conn, path, vid = _conn()
+    try:
+        with pytest.raises(ValueError):
+            ingest.ingest_analysis(conn, vid, json.loads(bad), model="agent")
+        assert db.get_analysis(conn, vid) is None
+    finally:
+        conn.close()
+        os.unlink(path)
+
+
 @pytest.mark.parametrize("bad", [
     _TRUNCATED,
     "I'm sorry, I cannot analyze this video.",
     '[{"summary": "s"}]',
-])
+] + _NO_ANALYSIS)
 def test_two_unusable_merge_replies_store_no_analysis(bad):
     llm, err, analysis = _merge([bad, bad])
     assert isinstance(err, ValueError)
