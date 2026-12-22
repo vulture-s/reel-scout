@@ -241,7 +241,7 @@ def test_an_old_row_whose_link_named_a_photo_keeps_its_analysis(conn, monkeypatc
     (POST, POST + "?img_index=3", "words of slide 3"),
     (POST + "?img_index=3", POST, "words of slide 1"),
     (POST + "?img_index=3", POST + "?img_index=2", "words of slide 2"),
-], ids=["post-3", "3-post", "3-2"])
+], ids=["post-3", "3-post", "3to2"])
 def test_another_slide_never_reads_or_overwrites_an_old_row(
         conn, monkeypatch, stored, asked, words):
     yt = _post(monkeypatch, {1: "video", 2: "video", 3: "video"})
