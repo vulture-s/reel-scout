@@ -755,7 +755,7 @@ def _tool_crawl(args: Dict[str, Any]) -> Dict[str, Any]:
 def _tool_analyze(args: Dict[str, Any]) -> Dict[str, Any]:
     from ..analyze.pipeline import PipelineOptions, _process_single
 
-    urls = args.get("urls") or []
+    urls = list(dict.fromkeys(args.get("urls") or []))  # a batch holds each URL once
     if not urls:
         return _error_result("urls is required")
 

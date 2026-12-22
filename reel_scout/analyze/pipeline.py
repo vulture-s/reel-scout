@@ -118,6 +118,12 @@ def run(urls: List[str], options: Optional[PipelineOptions] = None,
     # Local files → absolute paths so the batch url matches file_path exactly
     # (the skip-download seam keys on url), and so resume is cwd-independent.
     urls = [_normalize_source(u) for u in urls]
+    # A batch holds each URL once, so a repeated line used to stop the whole
+    # queue before its first item.
+    listed = len(urls)
+    urls = list(dict.fromkeys(urls))
+    if len(urls) < listed:
+        print("Skipping %d repeated URL(s)." % (listed - len(urls)))
 
     # Resume or create batch
     if options.resume:
