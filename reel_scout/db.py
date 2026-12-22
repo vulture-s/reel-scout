@@ -18,7 +18,7 @@ from .utils.stderr import warn
 #: added here or callers can never filter on it (test_mcp guards the writers).
 VIDEO_STATUSES = ("downloaded", "transcribed", "analyzed", "invalid")
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS keyframe_runs (
     requested_max     INTEGER,
     selector_version  INTEGER DEFAULT 0,
     superseded_at     TEXT,
-    created_at        TEXT DEFAULT (datetime('now'))
+    created_at        TEXT DEFAULT (datetime('now')),
+    published         INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS keyframes (
@@ -932,6 +933,33 @@ def _migrate_v23_to_v24(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _migrate_v24_to_v25(conn: sqlite3.Connection) -> None:
+    """Give keyframe runs an explicit published state (schema v24 -> v25).
+
+    A run used to count as current from the moment its row was written, before
+    it had any frames. The default is 1, so every existing row -- and any row an
+    older version still writes -- goes on reading as it did.
+
+    The exception is what a crash between saving frames and retiring the old run
+    left behind: two live runs with frames on one clip, both read as current.
+    The older one was published; the newer one never got that far."""
+    try:
+        conn.execute("ALTER TABLE keyframe_runs ADD COLUMN "
+                     "published INTEGER NOT NULL DEFAULT 1")
+    except sqlite3.OperationalError:
+        pass  # already there
+    conn.execute(
+        """UPDATE keyframe_runs SET published = 0
+           WHERE superseded_at IS NULL
+             AND id IN (SELECT run_id FROM keyframes)
+             AND EXISTS (SELECT 1 FROM keyframe_runs o
+                         WHERE o.video_id = keyframe_runs.video_id
+                           AND o.id < keyframe_runs.id AND o.superseded_at IS NULL
+                           AND o.id IN (SELECT run_id FROM keyframes))""")
+    conn.execute("UPDATE schema_version SET version = 25 WHERE version = 24")
+    conn.commit()
+
+
 def _backfill_script_mix(conn: sqlite3.Connection,
                          video_id: Optional[str] = None) -> None:
     """Recompute ``script_mix`` from the stored ``text_full`` (one row or all)."""
@@ -1045,6 +1073,9 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> sqlite3.Connection:
             current_ver = 23
         if current_ver < 24:
             _migrate_v23_to_v24(conn)
+            current_ver = 24
+        if current_ver < 25:
+            _migrate_v24_to_v25(conn)
     # Fresh installs never run the ladder, so every table added by a migration
     # also needs a CREATE IF NOT EXISTS here -- the same reason audio_events
     # below is repeated.
@@ -1792,7 +1823,7 @@ re-sampling.
 
 _CURRENT_RUN = (
     "(k.run_id IS NULL OR k.run_id IN "
-    " (SELECT id FROM keyframe_runs WHERE superseded_at IS NULL))"
+    " (SELECT id FROM keyframe_runs WHERE published = 1 AND superseded_at IS NULL))"
 )
 # `run_id IS NULL` counts as current on purpose: any writer that does not know
 # about runs still gets its frames read back. Losing rows to a filter they never
@@ -1821,10 +1852,11 @@ def begin_keyframe_run(
     requested_max: int,
     selector_version: int = SELECTOR_VERSION,
 ) -> int:
-    """Open a run and return its id. Supersedes nothing yet -- see commit."""
+    """Open a run and return its id. Not published, so nothing reads its frames
+    and nothing is superseded yet -- see commit."""
     cur = conn.execute(
-        "INSERT INTO keyframe_runs (video_id, strategy, requested_max, selector_version) "
-        "VALUES (?,?,?,?)",
+        "INSERT INTO keyframe_runs (video_id, strategy, requested_max, selector_version, "
+        "published) VALUES (?,?,?,?,0)",
         (video_id, strategy, requested_max, selector_version),
     )
     conn.commit()
@@ -1832,24 +1864,36 @@ def begin_keyframe_run(
 
 
 def commit_keyframe_run(conn: sqlite3.Connection, run_id: int, video_id: str) -> None:
-    """Make `run_id` the current one, superseding this video's earlier runs.
+    """Publish `run_id` as the current one, superseding this video's other runs.
 
     Deliberately separate from `begin_keyframe_run` and called only once frames
     are actually on disk. Superseding first would mean an extraction that dies
     halfway leaves the video with no current run at all -- old evidence retired
     before new evidence exists, which is worse than either state on its own.
+
+    Both updates are one transaction. A run still in progress elsewhere is left
+    alone: it was never current, and it supersedes this one when it publishes.
     """
     conn.execute(
         "UPDATE keyframe_runs SET superseded_at = datetime('now') "
-        "WHERE video_id = ? AND id != ? AND superseded_at IS NULL",
+        "WHERE video_id = ? AND id != ? AND published = 1 AND superseded_at IS NULL",
         (video_id, run_id),
     )
+    conn.execute("UPDATE keyframe_runs SET published = 1, superseded_at = NULL WHERE id = ?",
+                 (run_id,))
     conn.commit()
 
 
 def current_keyframe_run(conn: sqlite3.Connection, video_id: str) -> Optional[sqlite3.Row]:
+    """The run this video's frames are read from, or None.
+
+    A run with no frames is never it. Older versions left such rows behind, live,
+    when an extraction died or found nothing, and the newest one answered for
+    the clip: asking for the same settings again looked like nothing to do.
+    """
     return conn.execute(
-        "SELECT * FROM keyframe_runs WHERE video_id = ? AND superseded_at IS NULL "
+        "SELECT * FROM keyframe_runs WHERE video_id = ? AND published = 1 "
+        "AND superseded_at IS NULL AND id IN (SELECT run_id FROM keyframes) "
         "ORDER BY id DESC LIMIT 1",
         (video_id,),
     ).fetchone()

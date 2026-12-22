@@ -504,15 +504,11 @@ def _discard(path: str) -> None:
 
 def needs_completion(conn, video_id: str) -> bool:
     """True when a video has keyframes but nothing has described them yet."""
-    total = conn.execute(
-        "SELECT COUNT(*) FROM keyframes WHERE video_id = ?", (video_id,)).fetchone()[0]
-    if not total:
-        return False
-    described = conn.execute(
-        """SELECT COUNT(*) FROM vision_descriptions vd
-           JOIN keyframes k ON k.id = vd.keyframe_id WHERE k.video_id = ?""",
-        (video_id,)).fetchone()[0]
-    return described < total
+    from . import db
+
+    # Current frames only: nothing will ever describe one from another run.
+    return (len(db.get_described_keyframe_ids(conn, video_id))
+            < len(db.get_keyframes(conn, video_id)))
 
 
 def has_score(conn, video_id: str) -> bool:
