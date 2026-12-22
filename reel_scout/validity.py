@@ -78,9 +78,8 @@ def exclude_sql(alias: str = "v") -> str:
 
 
 def keyframe_count(conn: Any, video_id: str) -> int:
-    row = conn.execute(
-        "SELECT COUNT(*) FROM keyframes WHERE video_id=?", (video_id,)).fetchone()
-    return int(row[0]) if row else 0
+    """Frames anything downstream can see: the current run's."""
+    return len(db.get_keyframes(conn, video_id))
 
 
 def transcript_length(conn: Any, video_id: str) -> int:
@@ -147,7 +146,8 @@ def scan(conn: Any) -> List[Dict[str, Any]]:
         "SELECT v.id AS id, v.platform_id AS platform_id, v.title AS title, "
         "v.uploader AS uploader, v.duration_sec AS duration_sec, "
         "v.status AS status, "
-        "(SELECT COUNT(*) FROM keyframes k WHERE k.video_id = v.id) AS keyframes, "
+        "(SELECT COUNT(*) FROM keyframes k WHERE k.video_id = v.id "
+        "  AND " + db._CURRENT_RUN + ") AS keyframes, "
         "(SELECT LENGTH(t.text_full) FROM transcripts t WHERE t.video_id = v.id) "
         "  AS transcript_chars, "
         "(SELECT s.overall FROM scores s WHERE s.video_id = v.id) AS overall "

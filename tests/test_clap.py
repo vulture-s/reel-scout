@@ -236,7 +236,7 @@ def test_migration_from_v23_adds_the_tables():
     conn.execute("UPDATE schema_version SET version = 23")
     conn.commit()
     db.init_db(conn)
-    assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == db.SCHEMA_VERSION == 24
+    assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == db.SCHEMA_VERSION
     conn.execute("SELECT video_id, idx, start_s, end_s, emb FROM audio_clap_windows")
     conn.execute("SELECT revision, variant, mean_emb FROM audio_clap")
 

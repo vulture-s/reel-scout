@@ -1583,6 +1583,10 @@ def _tool_batch_status(args: Dict[str, Any]) -> Dict[str, Any]:
     # write lock for long stretches. A reader on WAL never blocks on a writer.
     conn = db.get_connection(timeout=30)
     try:
+        # Except once: this can be the first call after an update, on a library
+        # that does not have the new columns yet.
+        if conn.execute("SELECT version FROM schema_version").fetchone()[0] < db.SCHEMA_VERSION:
+            db.init_db(conn)
         batch_id = args.get("batch_id")
         row = (db.get_batch(conn, batch_id) if batch_id
                else db.get_latest_batch(conn, source=BATCH_SOURCE))
