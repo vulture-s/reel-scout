@@ -631,20 +631,21 @@ def _cmd_browse(args) -> None:
     print(f"\nTip: pipe URLs to crawl with: reel-scout browse {args.url} --urls-only | reel-scout crawl --file -")
 
 
-def _cmd_crawl(args) -> None:
+def _cmd_crawl(args) -> int:
+    """Non-zero when anything asked for did not land, the rule `analyze` follows."""
     from . import db
     from .crawl import get_crawler
 
     if args.channel and args.playlist:
         print("Error: use --channel or --playlist, not both.")
-        return
+        return 1
 
     if args.cookies:
         try:
             os.environ["IG_COOKIES_FILE"] = config.check_cookies_path(args.cookies)
         except ValueError as e:
             print(f"Error: {e}")
-            return
+            return 1
 
     urls = _collect_urls(args)
 
@@ -656,13 +657,13 @@ def _cmd_crawl(args) -> None:
             )
         except ValueError as e:
             print("Error: {}".format(e))
-            return
+            return 1
         except Exception as e:
             print("Error listing {}: {}".format(listing, e))
-            return
+            return 1
         if not found:
             print("No videos found at {}".format(listing))
-            return
+            return 1
         print("Found {} videos at {}".format(len(found), listing))
         urls.extend(found)
 
@@ -671,11 +672,12 @@ def _cmd_crawl(args) -> None:
             "No URLs provided. Use: reel-scout crawl <url>, --file urls.txt, "
             "--channel <url>, or --playlist <url>"
         )
-        return
+        return 1
 
     config.ensure_dirs()
     conn = db.init_db()
 
+    failed = 0
     for i, url in enumerate(urls):
         print(f"[{i+1}/{len(urls)}] {url}")
         try:
@@ -696,9 +698,14 @@ def _cmd_crawl(args) -> None:
             db.save_crawl_extras(conn, vid, meta)
             print(f"  OK: {meta.title[:60]} ({meta.duration_sec:.0f}s) -> {vid}")
         except Exception as e:
+            failed += 1
             print(f"  Error: {e}")
 
     conn.close()
+    if failed:
+        print(f"{failed}/{len(urls)} failed.")
+        return 1
+    return 0
 
 
 def _cmd_analyze(args):

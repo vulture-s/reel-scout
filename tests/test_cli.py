@@ -313,3 +313,52 @@ def test_a_path_with_undecodable_bytes_prints_instead_of_crashing(monkeypatch):
 
     out.write("data/videos/yt_\udcff\udcfe.mp4")  # lone surrogates, from the filesystem
     out.flush()
+
+
+# --- _cmd_crawl exit code: a script can only see this, not the "Error:" lines ---
+
+CHAN = "https://www.youtube.com/@chan"
+
+
+def _refuse(url, output_dir):
+    raise RuntimeError("boom")
+
+
+def test_crawl_exits_nonzero_when_every_download_failed(temp_db, fake_crawler, capsys):
+    c = fake_crawler(entries=_entries(2))
+    c.download = _refuse
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["crawl", "--channel", CHAN])
+    assert exc.value.code == 1
+    assert "2/2 failed" in capsys.readouterr().out
+
+
+def test_crawl_exits_nonzero_when_one_of_several_failed(temp_db, fake_crawler, capsys):
+    c = fake_crawler(entries=_entries(3))
+    download = c.download
+    c.download = lambda url, out: (_refuse if url.endswith("v1") else download)(url, out)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["crawl", "--channel", CHAN])
+    assert exc.value.code == 1
+    assert "1/3 failed" in capsys.readouterr().out
+
+
+def test_crawl_exits_zero_when_everything_landed(temp_db, fake_crawler):
+    fake_crawler(entries=_entries(2))
+    cli.main(["crawl", "--channel", CHAN])
+
+
+@pytest.mark.parametrize("argv", [
+    [], ["--channel", CHAN, "--playlist", CHAN], ["--channel", "https://example.com/x"],
+], ids=["nothing", "both", "unknown"])
+def test_crawl_that_never_starts_exits_nonzero(temp_db, argv):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["crawl"] + argv)
+    assert exc.value.code == 1
+
+
+def test_crawl_exits_nonzero_when_the_listing_is_empty(temp_db, fake_crawler):
+    fake_crawler(entries=[])
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["crawl", "--channel", CHAN])
+    assert exc.value.code == 1
