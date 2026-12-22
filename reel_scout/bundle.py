@@ -151,7 +151,7 @@ def build_bundle(conn: db.sqlite3.Connection, out_dir: str,
     os.makedirs(out_dir, exist_ok=True)
     written: List[Dict[str, Any]] = []
     skipped: List[Dict[str, Any]] = []
-    used: set = set()
+    used: set = {"index"}  # index.html is the list of pages, written last
 
     for vid in video_ids:
         # build_bundle always writes an index next to the pages, so link to it.
