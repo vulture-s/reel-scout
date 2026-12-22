@@ -12,6 +12,9 @@ from reel_scout import db
 from reel_scout.mcp import tools
 from reel_scout.mcp.batch_worker import BATCH_SOURCE
 
+# batch_start without `out` creates ~/reel-scout-batch/<stamp>/.
+pytestmark = pytest.mark.usefixtures("fake_home")
+
 
 def _parse(result: Any) -> Any:
     return json.loads(result["content"][0]["text"])

@@ -7,8 +7,13 @@ import sqlite3
 import threading
 import time
 
+import pytest
+
 from reel_scout import config, db
 from reel_scout.mcp import batch_worker, tools
+
+# batch_start without `out` creates ~/reel-scout-batch/<stamp>/.
+pytestmark = pytest.mark.usefixtures("fake_home")
 
 
 def _parse(result):

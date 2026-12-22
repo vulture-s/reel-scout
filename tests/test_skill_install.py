@@ -95,10 +95,9 @@ def test_a_clone_contributes_only_setup_py_from_scripts(tmp_path, monkeypatch):
     assert not os.path.exists(os.path.join(dest, "scripts", "web.sh"))
 
 
-def test_dest_expands_a_tilde(fake_bundle, tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+def test_dest_expands_a_tilde(fake_bundle, fake_home):
     dest, _ = skill_install.install("~/.claude/skills/reel-scout")
-    assert dest == str(tmp_path / ".claude" / "skills" / "reel-scout")
+    assert dest == str(fake_home / ".claude" / "skills" / "reel-scout")
 
 
 # --- CLI seam ---------------------------------------------------------------
