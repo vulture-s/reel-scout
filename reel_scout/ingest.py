@@ -30,7 +30,7 @@ stamp is missing, which is why `provenance()` refuses an empty model name.
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import config, db
+from . import config, db, validity
 
 #: Re-exported from config so this module's long-standing names keep working.
 #: These are NO LONGER a second copy — config.SCORE_WEIGHTS is the only
@@ -268,15 +268,13 @@ def ingest_analysis(
         raise ValueError("analysis payload must be a JSON object")
     if not str(payload.get("summary") or "").strip():
         raise ValueError("missing required field: summary")
-    # The merge stage's old parse-failure carcass was exactly this shape --
-    # ``{"summary": "{\\n", "topics": [], "error": "failed to parse JSON"}`` --
-    # and it has a non-empty summary, so the check above lets it through. A
-    # payload that says it failed is not an analysis; storing it would make
-    # the pipeline skip merge for this video forever.
-    if payload.get("error"):
-        raise ValueError(
-            "analysis payload carries error=%r; refusing to store a failed "
-            "analysis as if it were one" % (str(payload["error"])[:200],))
+    # The two above are worded for whoever wrote the payload. This is the rule
+    # the merge step goes by, so neither path stores what the other refuses: a
+    # payload that says it failed has a summary too --
+    # ``{"summary": "{\\n", "topics": [], "error": "failed to parse JSON"}``.
+    defect = validity.analysis_defect(payload)
+    if defect:
+        raise ValueError("refusing to store this as an analysis: %s" % defect)
 
     problems = _check_enums(payload)
     if problems:

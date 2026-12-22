@@ -182,6 +182,8 @@ def test_scan_llm_residue_buckets(temp_db):
     ('{"summary": "s"}', None),
     ('{"summary": "s", "error": ""}', None),
     ('{"summary": "s", "error": "boom"}', "error="),
+    ("{}", "summary"),
+    ('{"measured": {"shot_count": 3}}', "summary"),
     ("[1, 2]", "not an object"),
     ("{not json", "not valid JSON"),
     ("", "empty"),

@@ -4,7 +4,7 @@ import json
 import sqlite3
 from typing import Any, Dict, Optional
 
-from .. import config, db
+from .. import config, db, validity
 from ..llm import get_llm
 from . import audio_summary
 
@@ -248,7 +248,8 @@ def _parse_merge_json(text: str) -> Dict[str, Any]:
     used to be stored as ``{"summary": <raw reply>, "error": ...}``, and the
     commonest way to get one is a reply cut off at MERGE_MAX_TOKENS before its
     first closing brace: exactly the case the retry exists for, never retried,
-    and then skipped as "already done" on every later run.
+    and then skipped as "already done" on every later run. An object that holds
+    no analysis (`{}`, `{"error": ...}`) went the same way.
     """
     try:
         data = json.loads(text)
@@ -258,9 +259,9 @@ def _parse_merge_json(text: str) -> Dict[str, Any]:
         if not m:
             raise json.JSONDecodeError("no JSON object in reply", text, 0)
         data = json.loads(m.group())
-    if not isinstance(data, dict):
-        raise json.JSONDecodeError(
-            "expected a JSON object, got %s" % type(data).__name__, text, 0)
+    defect = validity.analysis_defect(data)
+    if defect:
+        raise json.JSONDecodeError("no analysis in the reply: %s" % defect, text, 0)
     return data
 
 
@@ -357,7 +358,7 @@ def merge_analysis(
             break
         except json.JSONDecodeError as exc:
             lo = max(0, exc.pos - 60)
-            print("    ! merge JSON unparseable (attempt %d/%d): %s -- near %r"
+            print("    ! merge reply unusable (attempt %d/%d): %s -- near %r"
                   % (attempt, attempts, exc.msg, result_json[lo:exc.pos + 20]))
             if attempt == attempts:
                 raise

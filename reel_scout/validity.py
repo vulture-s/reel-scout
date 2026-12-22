@@ -192,8 +192,28 @@ def scan(conn: Any) -> List[Dict[str, Any]]:
 SCORE_DIMS = ("hook_strength", "visual_storytelling", "pacing", "structure")
 
 
-def _analysis_defect(full_json: Any) -> Optional[str]:
-    """Why a stored `analyses.full_json` is a carcass, or None when it is not."""
+def analysis_defect(data: Any) -> Optional[str]:
+    """Why `data` is not an analysis, or None when it is one.
+
+    One rule for everything that has to agree: what the merge step may store,
+    what `ingest analysis` accepts, and which stored rows let a later run skip
+    the merge. Valid JSON is not enough -- a model can answer `{}`, or
+    `{"error": ...}`, and stored as an analysis that marks the clip done.
+    """
+    if not isinstance(data, dict):
+        return "it is a %s, not an object" % type(data).__name__
+    if data.get("error"):
+        return "it carries error=%r" % (str(data["error"])[:200],)
+    if not str(data.get("summary") or "").strip():
+        return "missing required field: summary"
+    return None
+
+
+def _analysis_defect(full_json: Any, summary: Any = None) -> Optional[str]:
+    """`analysis_defect` for the text of a stored `analyses.full_json`.
+
+    `summary` is the row's own column, which counts when the blob has none.
+    """
     import json
 
     if full_json is None or not str(full_json).strip():
@@ -202,11 +222,14 @@ def _analysis_defect(full_json: Any) -> Optional[str]:
         data = json.loads(full_json)
     except (ValueError, TypeError):
         return "full_json is not valid JSON"
-    if not isinstance(data, dict):
-        return "full_json is a %s, not an object" % type(data).__name__
-    if data.get("error"):
-        return "full_json carries error=%r" % (str(data["error"])[:80],)
-    return None
+    if isinstance(data, dict) and not data.get("summary"):
+        data["summary"] = summary
+    return analysis_defect(data)
+
+
+def stored_analysis_defect(row: Any) -> Optional[str]:
+    """Why this `analyses` row does not count as an analysis, or None."""
+    return _analysis_defect(row["full_json"], row["summary"])
 
 
 def scan_llm_residue(conn: Any) -> Dict[str, List[Dict[str, Any]]]:
@@ -215,7 +238,8 @@ def scan_llm_residue(conn: Any) -> Dict[str, List[Dict[str, Any]]]:
     Returns three buckets, each a list of dicts keyed by video:
 
     * ``bad_analyses`` -- an `analyses` row whose blob is the parse-failure
-      carcass (an ``error`` key, unparseable, or not an object). Certain.
+      carcass (an ``error`` key, unparseable, or not an object) or has no
+      summary anywhere. Certain. Re-running `analyze` on the clip replaces it.
     * ``null_scores`` -- a `scores` row with any dimension or `overall` NULL.
       Not fabricated, but incomplete: aggregates skip it per column.
     * ``all_zero_scores`` -- all four dimensions exactly 0.0, the signature of
@@ -228,12 +252,12 @@ def scan_llm_residue(conn: Any) -> Dict[str, List[Dict[str, Any]]]:
     bad: List[Dict[str, Any]] = []
     for r in conn.execute(
             "SELECT v.id AS id, v.platform_id AS platform_id, v.title AS title, "
-            "v.status AS status, a.full_json AS full_json, "
+            "v.status AS status, a.full_json AS full_json, a.summary AS summary, "
             "(SELECT s.overall FROM scores s WHERE s.video_id = v.id) AS overall, "
             "(SELECT COUNT(*) FROM scores s WHERE s.video_id = v.id) AS scored "
             "FROM analyses a JOIN videos v ON v.id = a.video_id "
             "ORDER BY v.id").fetchall():
-        why = _analysis_defect(r["full_json"])
+        why = stored_analysis_defect(r)
         if why is None:
             continue
         item = _video_cols(r)
