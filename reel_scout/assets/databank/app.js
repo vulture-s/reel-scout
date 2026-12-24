@@ -11,12 +11,92 @@ const TVS = [['red', '#8fbbd6', '900/674', '7.2 15 63.7 67'], ['orange', '#cfe8b
 const by = c => [SRC[c.platform] || c.platform, c.uploader, sec(c.duration_sec)].filter(Boolean).map(e).join('，');
 const SRC = {instagram: 'Instagram', youtube: 'YouTube', threads: 'Threads', tiktok: 'TikTok', local: '本機檔'};
 const store = {get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} }};
-let clips = [], view = [], sel = 0, shown = 24, board = null, boards = [], token = 0, onkey = null, sayT = 0;
+let clips = [], shelves = [], view = [], seq = [], refresh = null, sel = 0, shown = 24, board = null, boards = [], token = 0, onkey = null, sayT = 0;
 const FOUND = {}; // word -> {said:Set, seen:Set}; stays empty when the lookup failed, so titles still match
-const words = () => F.q.toLowerCase().split(/\s+/).filter(Boolean);
-async function lookup() { const need = words().filter(w => !FOUND[w]); if (!need.length) return; try { const d = (await api('/api/find?q=' + encodeURIComponent(need.join(' ')))).words; for (const w in d) FOUND[w] = {said: new Set(d[w].said), seen: new Set(d[w].seen)}; } catch (x) { say('只查了片名和摘要：' + x.message); } }
-const why = c => words().filter(w => !c.hay.includes(w)).map(w => FOUND[w]?.said.has(c.id) ? `片裡說到「${w}」` : `畫面裡有「${w}」`).join('，');
-const F = {q: '', tab: 'all', group: ''};
+const split = q => q.toLowerCase().split(/\s+/).filter(Boolean), words = () => split(F.q);
+async function lookup(ws) {
+  const need = [...new Set(ws)].filter(w => !FOUND[w]);
+  for (let i = 0; i < need.length; i += 8) try { const d = (await api('/api/find?q=' + encodeURIComponent(need.slice(i, i + 8).join(' ')))).words; for (const w in d) FOUND[w] = {said: new Set(d[w].said), seen: new Set(d[w].seen)}; } catch (x) { say('只查了片名和摘要：' + x.message); return; }
+}
+const match = (c, ws) => ws.every(w => c.hay.includes(w) || FOUND[w]?.said.has(c.id) || FOUND[w]?.seen.has(c.id));
+// Where a word was found, strongest place first. Every result says why it is there.
+const WHERE = [[(c, w) => c.title.toLowerCase().includes(w), '片名有'], [(c, w) => (c.note || '').toLowerCase().includes(w), '你的備註寫到'], [(c, w) => FOUND[w]?.said.has(c.id), '片裡說到'], [(c, w) => FOUND[w]?.seen.has(c.id), '畫面裡有'], [(c, w) => c.summary.toLowerCase().includes(w), '摘要提到'], [() => true, '相關資料有']];
+const place = (c, w) => WHERE.findIndex(x => x[0](c, w)), reason = (c, ws) => ws.map(w => `${WHERE[place(c, w)][1]}「${w}」`).join('，');
+const why = c => reason(c, words().filter(w => !c.title.toLowerCase().includes(w)));
+const F = {q: '', tab: 'all', src: '', len: '', mon: ''};
+
+/* ---- words: what the clips have in common, taken from titles, summaries and notes ---- */
+const STOP = new Set('影片 视频 視頻 這段 這個 這些 這支 一段 一個 一個人 一位 一種 一些 一步 一系列 短片 片段 展示 討論 使用 強調 包括 包含 如何 以及 各種 各式各樣 重點 提供 內容 在於 過程 介紹 中的 效果 重要性 透過 詳細 解釋 結合 元素 可以 不同 功能 探討 主題 時刻 示範 說明 進行 教導 個人 最後 最終 建立 關於 問題 呈現 為什麼 概念 聚焦 影響 分享 提升 現代 比較 獨特 方法 專案 活動 指導 方面 開始 差異 建議 應用 錄影 創造 解決 捕捉 利用 作品 基本 方式 世界 他們 我們 你們 自己 使用者 專業 真實 鼓勵 時間 多個 整個 輕鬆 作為 人們 起來 特色 尋找 每個 重現 做了 專注 好處 名為 不用 之前 而不是 都是 長期 各個 適用於 吸引 理解 項目 偶爾 沒有 不是 就是 什麼 怎麼 其中 以下 並且 通過 通过 如果 因為 所以 需要 可能 能夠 特定 相關 主要 重要 技巧 場景 視覺 教學 製作 創作 觀眾 挑戰 表現 系列 例如 之間 旅程 成功 任務 有效 體驗 他的 她的 它們 你的 我的 都有 準備 步驟 能力 一部 改善 動作 物品 方向 關鍵 穿插 細節 方案 模式 價值 描述 一家 幫助 接著 用於 選擇 存在 處理 案例 深度 用來 內省 配有 技能 複雜 其他 高級 同時 全面 決定 一台 執行 正確 顯示 物件 調整 每種 搭配 演示 創建 現實 見解 來自 性的 對比 範例 快速 一隻 取代 任何 即時 融合 在一起 最近 引用 這種 完美 特性 不會 加入 移動 談論 成為 面臨 激烈 意義 期間 雙方 行動 及其 了解 概述 提出 播放 簡單 呈現出 有趣 特別 階段 常見 出現 讲解 介绍 增強 一項 新的 獲得更多 獲得 更多 表達 版本 轉變為 變化 程度 並從 並有 並在 第一 承諾 三個 層次 完全 理想 優點 了一 今天 儘管 正在 過去 這家 一場 涉及 背后 一切 反應 必看 結果 質疑 認為 不僅僅是 限制 消失 深入 態度 不在 觀看 等級 簡化 得到 一次 熱門 目標 完成 一下 參與 轉變 推出 適用 情況 做出 對於 這樣 原則 强调 想法 充滿 多樣化 个人 動感 示例 實現 輸出 特徵 不斷 的是 享受 原始 是否 周圍 繁忙 容易 適應 影響力 互動 風格 品質 環境 設定 when one use way see make get about pro feat via the and for with your this that how you from are what why not can its his her was all out into more will video videos shorts reels'.split(' '));
+const seg = self.Intl?.Segmenter ? new Intl.Segmenter('zh-Hant', {granularity: 'word'}) : null, IDF = new Map(), PAIR = new Set();
+function toks(text) { // [word, start, end]; words that nearly always sit together are read as one
+  const out = []; if (!seg) return out; const low = text.toLowerCase(), t = low.length == text.length ? low : text;
+  for (const x of seg.segment(t)) { if (!x.isWordLike) continue; const p = out[out.length - 1], end = x.index + x.segment.length, both = p && t.slice(p[1], end); if (p && x.index - p[2] <= 1 && PAIR.has(both)) { p[0] = both; p[2] = end; } else out.push([x.segment, x.index, end]); }
+  return out;
+}
+const good = w => !STOP.has(w) && !/^[\d.,:%]+$/.test(w) && w.length >= (/^[\x00-\x7f]+$/.test(w) ? 3 : 2);
+function learn() {
+  const text = c => [c.title, c.summary, c.note].join('\n'), n = new Map(), pair = new Map(), add = (m, set) => set.forEach(w => m.set(w, (m.get(w) || 0) + 1));
+  clips.forEach(c => { const t = text(c).toLowerCase(), k = toks(text(c)), P = new Map(); add(n, new Set(k.map(x => x[0]))); for (let i = 1; i < k.length; i++) if (k[i][1] - k[i - 1][2] <= 1 && good(k[i][0]) && good(k[i - 1][0])) P.set(t.slice(k[i - 1][1], k[i][2]), [k[i - 1][0], k[i][0]]); P.forEach((ab, w) => { const o = pair.get(w) || [0, ab]; o[0]++; pair.set(w, o); }); });
+  pair.forEach(([k, [a, b]], w) => { if (k >= 3 && k >= .6 * Math.min(n.get(a), n.get(b)) && !/[\n\/、，。]/.test(w)) PAIR.add(w); });
+  const df = new Map(); clips.forEach(c => { c.words = new Set(toks(text(c)).map(x => x[0]).filter(good)); add(df, c.words); });
+  df.forEach((k, w) => { if (k > 1 && k <= Math.max(8, clips.length / 10)) IDF.set(w, Math.log(clips.length / k)); });
+  clips.forEach(c => { c.words = new Set([...c.words].filter(w => IDF.has(w))); c.key = new Set(toks(c.title + '\n' + (c.note || '')).map(x => x[0]).filter(w => c.words.has(w))); });
+}
+const wordHref = w => '#/w/' + encodeURIComponent(w);
+// Each word is a link once per block, so a page of speech does not turn into a page of underlines.
+function linked(text, used) { let o = '', at = 0; for (const [w, a, z] of toks(text)) { if (!IDF.has(w) || used.has(w)) continue; used.add(w); o += e(text.slice(at, a)) + `<a class="w" href="${wordHref(w)}">${e(text.slice(a, z))}</a>`; at = z; } return o + e(text.slice(at)); }
+function related(c) {
+  const mine = onShelves(c), wt = (x, w) => IDF.get(w) * (1 + (c.key.has(w) ? .6 : 0) + (x.key.has(w) ? .6 : 0));
+  return clips.filter(x => x != c).map(x => {
+    const w = [...c.words].filter(v => x.words.has(v)).sort((a, b) => wt(x, b) - wt(x, a)), who = c.uploader && x.uploader == c.uploader, s = mine.find(k => k.set.has(x.id));
+    if (w.length < 2 && !who && !(s && w.length)) return null;
+    return {c: x, score: w.reduce((a, v) => a + wt(x, v), 0) / Math.sqrt(6 + x.words.size) + (who ? 1.2 : 0) + (s ? .7 : 0), why: [w.length ? '都提到' + w.slice(0, 2).map(v => `「${v}」`).join('') : '', who ? '同一位作者' : '', s ? `都在「${s.name}」架上` : ''].filter(Boolean).join('，')};
+  }).filter(Boolean).sort((a, b) => b.score - a.score).slice(0, 6);
+}
+
+/* ---- shelves ---- */
+const onShelves = c => shelves.filter(s => s.set.has(c.id)), shelfClips = s => clips.filter(c => s.set.has(c.id) || s.query && match(c, split(s.query)));
+function keepShelf(d) { d.set = new Set(d.video_ids); const i = shelves.findIndex(s => s.id == d.id); if (i < 0) shelves.push(d); else shelves[i] = d; clips.forEach(hay); return d; }
+async function shelve(s, c, on) {
+  if (on && s.set.has(c.id)) { say(`本來就在「${s.name}」`); return; }
+  try { keepShelf((await api(`/api/shelves/${s.id}/${on ? 'add' : 'remove'}`, {video_id: c.id})).shelf); say(on ? `已放到「${s.name}」` : `已從「${s.name}」拿下來`); refresh?.(); } catch (x) { say('沒有成功：' + x.message, true); }
+}
+async function newShelf(name, query, c) {
+  name = name.trim(); if (!name) return null;
+  if (shelves.some(s => s.name.toLowerCase() == name.toLowerCase())) { say(`已經有「${name}」這個架子`); return null; }
+  try { const s = keepShelf((await api('/api/shelves', {name, query})).shelf); if (c) await shelve(s, c, true); else { say(`多了一個架子「${s.name}」`); refresh?.(); } return s; } catch (x) { say('沒有成功：' + x.message, true); return null; }
+}
+const newForm = '<form class="nf"><input maxlength="60" aria-label="新架子的名字" placeholder="新架子的名字"><button class="pill">新增</button></form>';
+const wireForm = (f, c) => f.onsubmit = async ev => { ev.preventDefault(); if (await newShelf(f.firstChild.value, '', c)) { f.firstChild.value = ''; $('.dock')?.remove(); } };
+const bySize = () => shelves.map(s => [s, shelfClips(s).length]).sort((a, b) => b[1] - a[1]);
+// Any clip on screen can be picked up; the shelves come to the pointer.
+addEventListener('dragstart', ev => { if (ev.target.closest?.('[data-id],[data-shelf]')) ev.preventDefault(); });
+addEventListener('pointerdown', ev => {
+  const el = ev.target.closest('[data-id]'), c = el && clips.find(x => x.id == el.dataset.id);
+  if (!c || ev.button || ev.pointerType == 'touch' || ev.target.closest('button,input')) return;
+  let g = null, over = null; $('.dock')?.remove();
+  const dock = () => { const near = new Map(); related(c).forEach(x => onShelves(x.c).forEach(s => near.set(s.id, (near.get(s.id) || 0) + 1))); const d = document.createElement('div'); d.className = 'dock'; d.innerHTML = `<p>放到哪個架子？</p><div>${bySize().sort((a, b) => (near.get(b[0].id) || 0) - (near.get(a[0].id) || 0)).map(([s]) => `<span class="pill${s.set.has(c.id) ? ' in' : ''}" data-shelf="${s.id}">${e(s.name)}</span>`).join('')}<span class="pill new" data-shelf="new">開一個新架子</span></div>`; document.body.append(d); };
+  const mv = m => {
+    if (!g) { if (Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 7) return; g = document.createElement('div'); g.className = 'ghost'; g.textContent = c.title; document.body.append(g); document.body.classList.add('dragging'); dock(); }
+    g.style.transform = `translate(${m.clientX + 12}px,${m.clientY - 62}px)`;
+    const t = document.elementFromPoint(m.clientX, m.clientY)?.closest('[data-shelf]'); if (t != over) { over?.classList.remove('ov'); t?.classList.add('ov'); over = t; }
+  };
+  const end = ok => {
+    removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', no); removeEventListener('keydown', esc, true);
+    if (!g) return; g.remove(); document.body.classList.remove('dragging'); over?.classList.remove('ov');
+    const eat = k => { k.preventDefault(); k.stopPropagation(); }; addEventListener('click', eat, {capture: true, once: true}); setTimeout(() => removeEventListener('click', eat, true), 60);
+    const to = ok && over?.dataset.shelf, d = $('.dock');
+    if (to == 'new') { d.innerHTML = '<p>新架子叫什麼？</p>' + newForm; wireForm(d.lastChild, c); d.querySelector('input').focus(); d.onkeydown = k => { if (k.key == 'Escape') { k.stopPropagation(); d.remove(); } }; }
+    else { d.remove(); const s = to && shelves.find(x => x.id == to); if (s) shelve(s, c, true); }
+  };
+  const up = () => end(true), no = () => end(false), esc = k => { if (g && k.key == 'Escape') { k.stopPropagation(); end(false); } };
+  addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', no); addEventListener('keydown', esc, true);
+});
+
+/* ---- the path walked so far ---- */
+let trail = [], swap = false; try { trail = JSON.parse(sessionStorage.getItem('scout-trail')) || []; } catch (_) {}
+function walked(t) { const h = location.hash, i = trail.findIndex(x => x.h == h); if (i >= 0) trail.length = i + 1; else { if (swap) trail.pop(); trail.push({h, t}); trail = trail.slice(-12); } swap = false; keepTrail(); setTimeout(() => { const t = $('.trail'); if (t) t.scrollLeft = t.scrollWidth; }, 0); return `<nav class="trail" aria-label="走過的路"><a href="#/">片庫</a>${trail.map((x, k) => `<a href="${e(x.h)}" ${k == trail.length - 1 ? 'aria-current="page"' : ''}>${e(x.t)}</a>`).join('')}</nav>`; }
+const keepTrail = () => { try { sessionStorage.setItem('scout-trail', JSON.stringify(trail)); } catch (_) {} }, stepBack = () => location.hash = trail.length > 1 ? trail[trail.length - 2].h : '#/';
 
 function say(t, keep) { clearTimeout(sayT); $('#say').textContent = t; $('#say').classList.add('on'); if (!keep) sayT = setTimeout(() => $('#say').classList.remove('on'), 2600); }
 async function api(path, body) {
@@ -28,23 +108,29 @@ async function api(path, body) {
 function nav() { const h = location.hash; $('#nav').innerHTML = `<a href="#/" ${h.startsWith('#/make') ? '' : 'aria-current="page"'}>片庫</a><a href="#/make" ${h.startsWith('#/make') ? 'aria-current="page"' : ''}>我要做的${board && board.slots.length ? ' ' + board.slots.length : ''}</a>`; }
 
 /* ---- find ---- */
-const TABS = [['all', '全部', () => true], ['star', '★ 星號', c => c.starred], ['note', '寫過備註', c => c.note], ['visual', '畫面開場', c => c.opening_type == 'visual'], ['statement', '一句話開場', c => c.opening_type == 'statement'], ['question', '問題開場', c => c.opening_type == 'question']];
+const TABS = [['all', '全部', () => true], ['star', '★ 星號', c => c.starred], ['note', '寫過備註', c => c.note], ['used', '用過的', c => c.used]];
+const LENS = [['a', '30 秒內', 0, 30], ['b', '30 到 90 秒', 30, 90], ['c', '90 秒到 10 分鐘', 90, 600], ['d', '10 分鐘以上', 600, 1e9]];
+const month = c => String(c.created_at || '').slice(0, 7);
 function filter() {
-  const W = words(), t = TABS.find(x => x[0] == F.tab)[2];
-  view = clips.filter(c => t(c) && (!F.group || c.group_name == F.group) && W.every(w => c.hay.includes(w) || FOUND[w]?.said.has(c.id) || FOUND[w]?.seen.has(c.id)));
-  sel = 0; shown = 24;
+  const W = words(), t = TABS.find(x => x[0] == F.tab)[2], L = LENS.find(x => x[0] == F.len);
+  view = clips.filter(c => t(c) && (!F.src || c.platform == F.src) && (!L || c.duration_sec >= L[2] && c.duration_sec < L[3]) && (!F.mon || month(c) == F.mon) && match(c, W));
+  seq = view; sel = 0; shown = 24;
 }
 function paintList() {
   $('.n').textContent = `${view.length} 筆`;
-  $('.list').innerHTML = view.length ? view.map((c, i) => `<div class="r" role="option" id="r${i}" aria-selected="${i == sel}" data-i="${i}" style="--c:${ink(c.id)}"><span class="lb"><span class="no">${c.no}</span><span class="t">${e(c.title)}</span><i></i><span class="s">${sec(c.duration_sec)}</span></span></div>`).join('')
+  $('.list').innerHTML = view.length ? view.map((c, i) => `<div class="r" role="option" id="r${i}" aria-selected="${i == sel}" data-i="${i}" data-id="${e(c.id)}" style="--c:${ink(c.id)}"><span class="lb"><span class="no">${c.no}</span><span class="t">${e(c.title)}</span><i></i><span class="s">${sec(c.duration_sec)}</span></span></div>`).join('')
     : `<p class="empty">沒有符合的片。少打幾個字，或把上面的條件切回「全部」。</p>`;
-  $('.list').scrollTop = 0; paintWall(); pick(0);
+  $('.list').scrollTop = 0; paintWall(view, why); pick(0);
+  $('#keep').hidden = !F.q || !view.length || shelves.some(s => s.query == F.q.trim());
 }
-function paintWall() {
-  $('.wall').hidden = !view.length;
-  $('.wall').innerHTML = view.slice(0, shown).map(c => `<a href="#/v/${encodeURIComponent(c.id)}"><div class="im">${kf(c.keyframe_id)}</div><p class="cr">${by(c)}</p><h2>${e(c.title)}</h2></a>`).join('');
-  $('#more').hidden = shown >= view.length;
+const card = (c, t, off) => `<div class="cd" data-id="${e(c.id)}"><a href="#/v/${encodeURIComponent(c.id)}"><div class="im">${kf(c.keyframe_id)}</div><p class="cr">${by(c)}</p><h2>${e(c.title)}</h2>${t ? `<p class="why">${e(t)}</p>` : ''}</a>${off ? `<button class="pill off" data-off="${e(c.id)}">拿下來</button>` : ''}</div>`;
+function paintWall(list, note, off) {
+  $('.wall').hidden = !list.length;
+  $('.wall').innerHTML = list.slice(0, shown).map(c => card(c, note?.(c), off?.(c))).join('');
+  $('#more').hidden = shown >= list.length; $('#more').onclick = () => { shown += 24; paintWall(list, note, off); };
+  $$('[data-off]').forEach(b => b.onclick = () => shelve(off.shelf, clips.find(c => c.id == b.dataset.off), false));
 }
+function paintShelves() { const g = $('.shg'); if (!g) return; g.innerHTML = bySize().map(([s, n], i) => `<a href="#/s/${s.id}" data-shelf="${s.id}" style="--c:${INKS[(i * 3 + (i / INKS.length | 0)) % INKS.length]}">${e(s.name)}<b>${n}</b></a>`).join('') + newForm; wireForm(g.lastChild); }
 // The set shows colour bars; changing tape gives a moment of snow.
 let snowT = 0;
 function snow() {
@@ -64,20 +150,23 @@ function pick(i, scroll) {
   $('.scr').innerHTML = `<h2>${e(c.title)}</h2><p>${why(c) ? e(why(c)) + '<br>' : ''}${by(c)}</p><a class="pill" href="#/v/${encodeURIComponent(c.id)}">打開這支</a>`;
 }
 function home() {
-  const groups = [...new Set(clips.map(c => c.group_name).filter(Boolean))].sort();
+  trail = []; keepTrail(); refresh = () => { paintShelves(); $('#keep').hidden ||= shelves.some(s => s.query == F.q.trim()); };
+  const count = (f, v) => clips.filter(c => f(c) == v).length, menu = (k, name, opts) => `<select data-f="${k}" aria-label="${name}"><option value="">${name}</option>${opts.map(([v, t, n]) => `<option value="${e(v)}" ${F[k] == v ? 'selected' : ''}>${e(t)}（${n}）</option>`).join('')}</select>`;
+  const srcs = [...new Set(clips.map(c => c.platform))], mons = [...new Set(clips.map(month))].filter(Boolean).sort().reverse();
   M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><div class="set"><button class="tv" id="tv" aria-label="換一台電視" title="換一台電視"><span class="v"><canvas width="160" height="120" hidden></canvas></span><img alt=""></button><aside class="scr"></aside></div></div>
-<div class="db"><p class="dh"><span class="n" role="status"></span><span class="kb">↑↓ 選　Enter 打開</span></p><div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div></section>
-<div class="kinds" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${groups.length ? `<select id="grp" aria-label="分組"><option value="">所有分組</option>${groups.map(g => `<option ${g == F.group ? 'selected' : ''}>${e(g)}</option>`).join('')}</select>` : ''}</div>
+<div class="db"><p class="dh"><span><span class="n" role="status"></span><button class="lk" id="keep" hidden>把這個搜尋存成架子</button></span><span class="kb">↑↓ 選　Enter 打開</span></p><div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div></section>
+<div class="kinds" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${menu('src', '哪裡來的', srcs.map(v => [v, SRC[v] || v, count(c => c.platform, v)]))}${menu('len', '多長', LENS.map(l => [l[0], l[1], clips.filter(c => c.duration_sec >= l[2] && c.duration_sec < l[3]).length]))}${menu('mon', '什麼時候存的', mons.map(v => [v, v.replace(/-0?/, ' 年 ') + ' 月', count(month, v)]))}</div>
+<section class="shv"><h2>架子</h2><p>把上面的錄影帶或下面的圖片拖到架子上。一支片可以放好幾個架子，不想分也沒關係。</p><div class="shg"></div></section>
 <section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>`;
+  paintShelves(); $('#keep').onclick = () => newShelf(F.q.trim().slice(0, 60), F.q.trim());
   const setTv = n => { const [k, wall, ar, box] = TVS[n], [l, t, w, h] = box.split(' ').map(x => x + '%'), b = $('#tv'); $('.hero').style.setProperty('--c', wall); b.style.aspectRatio = ar; b.lastChild.src = `/scout/tv-${k}.webp`; Object.assign(b.firstChild.style, {left: l, top: t, width: w, height: h}); };
   let tv = +store.get('scout-tv') || 0; if (!TVS[tv]) tv = 0; setTv(tv); $('#tv').onclick = () => { tv = (tv + 1) % TVS.length; store.set('scout-tv', tv); setTv(tv); };
   const open = () => { if (view[sel]) location.hash = '#/v/' + encodeURIComponent(view[sel].id); }, step = d => view.length && pick(Math.max(0, Math.min(view.length - 1, sel + d)), true);
-  let t; const search = async v => { F.q = v; await lookup(); if (F.q != v || !$('.list')) return; filter(); paintList(); };
+  let t; const search = async v => { F.q = v; await lookup(words()); if (F.q != v || !$('.list')) return; filter(); paintList(); };
   $('#q').oninput = x => { clearTimeout(t); t = setTimeout(() => search(x.target.value), 160); };
-  $$('[data-t]').forEach(b => b.onclick = () => { F.tab = b.dataset.t; $$('[data-t]').forEach(x => x.setAttribute('aria-pressed', x == b)); filter(); paintList(); });
-  if ($('#grp')) $('#grp').onchange = x => { F.group = x.target.value; filter(); paintList(); };
+  $$('[data-t]').forEach(b => b.onclick = () => { F.tab = b.dataset.t; if (F.tab == 'all') { F.src = F.len = F.mon = ''; $$('[data-f]').forEach(x => x.value = ''); } $$('[data-t]').forEach(x => x.setAttribute('aria-pressed', x == b)); filter(); paintList(); });
+  $$('[data-f]').forEach(x => x.onchange = () => { F[x.dataset.f] = x.value; filter(); paintList(); });
   $('.list').onclick = x => { const r = x.target.closest('.r'); if (!r) return; if (+r.dataset.i == sel || innerWidth <= 820) { sel = +r.dataset.i; open(); } else pick(+r.dataset.i); };
-  $('#more').onclick = () => { shown += 24; paintWall(); };
   onkey = k => {
     const typing = k.target.id == 'q', other = k.target.closest('button,a,select');
     if (k.key == 'ArrowDown' || k.key == 'ArrowUp') { if (k.target.tagName == 'SELECT') return; k.preventDefault(); step(k.key == 'ArrowDown' ? 1 : -1); }
@@ -89,21 +178,58 @@ function home() {
   const keep = sel; filter(); paintList(); if (keep && view[keep]) pick(keep, true);
 }
 
+/* ---- a word, a maker or a shelf: one page, one list ---- */
+async function listPage(kind, key, my) {
+  let s = null, title = key, sub = '', list = [], note = null, acts = '', off = null; shown = 24;
+  if (kind == 'w') {
+    const ws = split(key); await lookup(ws); if (my != token) return;
+    list = clips.filter(c => match(c, ws)); const rank = c => Math.max(...ws.map(w => place(c, w))); list = list.map(c => [rank(c), c]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+    note = c => reason(c, ws); sub = `${list.length} 支片提到，每支都寫了在哪裡提到`; if (list.length && !shelves.some(x => x.query == key)) acts = '<button class="pill" id="mk">存成架子，之後有新的會自動出現</button>';
+  } else if (kind == 'by') { list = clips.filter(c => c.uploader == key); sub = `片庫裡有他的 ${list.length} 支片`; }
+  else {
+    s = shelves.find(x => x.id == key); if (!s) { M.innerHTML = '<p class="empty">找不到這個架子。<a href="#/">回片庫</a></p>'; return; }
+    if (s.query) { await lookup(split(s.query)); if (my != token) return; }
+    title = s.name; list = shelfClips(s); note = c => s.set.has(c.id) ? c.note : reason(c, split(s.query)); off = c => s.set.has(c.id); off.shelf = s;
+    sub = `${list.length} 支片${s.query ? `。搜尋「${s.query}」找得到的會自動出現在這裡` : ''}`; acts = '<button class="pill" id="rn">改名</button><button class="pill" id="rmv">拆掉這個架子</button>'; refresh = () => { const y = scrollY; listPage(kind, key, token).then(() => scrollTo(0, y)); };
+  }
+  seq = list;
+  M.innerHTML = walked(title) + `<section class="head one" style="--c:${ink(title)}"><h1>${e(title)}</h1><p class="q">${e(sub)}</p><div class="ps">${acts}</div></section><section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>${list.length ? '' : `<p class="empty">${s ? '架子還是空的。到片庫把喜歡的片拖過來，或在單支片的頁面按架子的名字。' : '沒有找到。'}<a href="#/">回片庫</a></p>`}`;
+  paintWall(list, note, off);
+  if ($('#mk')) $('#mk').onclick = async () => { if (await newShelf(key.slice(0, 60), key)) $('#mk').remove(); };
+  if ($('#rn')) $('#rn').onclick = () => { $('.head h1').innerHTML = `<input maxlength="60" aria-label="架子的名字" value="${e(s.name)}">`; const x = $('.head h1 input'); x.focus(); x.select(); let done = false; const save = async ok => { if (done) return; done = true; const v = x.value.trim(); if (ok && v && v != s.name) try { await api('/api/groups/' + s.id, {name: v}); s.name = v; clips.forEach(hay); trail[trail.length - 1].t = v; say('已改名'); } catch (q) { say(q.status == 409 ? `已經有「${v}」這個架子` : '沒有成功：' + q.message, true); } refresh?.(); }; x.onblur = () => save(true); x.onkeydown = k => { if (k.key == 'Enter' && !k.isComposing) save(true); else if (k.key == 'Escape') { k.stopPropagation(); save(false); } }; };
+  if ($('#rmv')) $('#rmv').onclick = async ev => { const b = ev.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定拆掉？片都會留著'; return; } try { await api('/api/groups/' + s.id, {delete: true}); shelves = shelves.filter(x => x != s); clips.forEach(hay); trail.pop(); say('架子拆掉了，片都還在片庫'); location.hash = '#/'; } catch (x) { say('沒有成功：' + x.message, true); } };
+  onkey = k => { if (k.key == 'Escape' && !k.target.closest('input')) stepBack(); };
+}
+
 /* ---- clip ---- */
 async function clipPage(id, my) {
   M.innerHTML = '<p class="empty px">讀取中</p>';
   let c; try { c = (await api('/api/clips/' + encodeURIComponent(id))).clip; } catch (x) { if (my == token) M.innerHTML = `<p class="empty">找不到這支片。<a href="#/">回片庫</a></p>`; return; }
   if (my != token) return;
   const has = k => board && board.slots.some(s => s.video_id == c.id && Math.abs(s.t_sec - k.t_sec) < .01);
-  const web = /^https?:/i.test(c.url), at = view.findIndex(x => x.id == c.id), side = (x, t) => x ? `<a href="#/v/${encodeURIComponent(x.id)}" style="--c:${ink(x.id)}">${t}<b>${e(x.title)}</b></a>` : '<span></span>';
-  M.innerHTML = `<section class="head" style="--c:${ink(c.id)}"><div><h1 class="${c.title.length > 22 ? 'long' : ''}">${e(c.title)}</h1><p class="q">${e(c.summary)}</p><p class="info">${by(c)}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}<br>${web ? `<a href="${e(c.url)}" target="_blank" rel="noopener noreferrer">看原本的影片</a>　` : ''}<a href="/inspect/${encodeURIComponent(c.id)}">完整分析</a></p>
-<div class="note"><label for="nt">我為什麼留這支</label><textarea id="nt" maxlength="500" placeholder="這支要拿來做什麼？">${e(c.note)}</textarea></div></div>
+  const web = /^https?:/i.test(c.url), at = seq.findIndex(x => x.id == c.id), row = clips.find(x => x.id == c.id), rel = row ? related(row) : [], top = row ? [...row.words].sort((a, b) => row.key.has(b) - row.key.has(a) || IDF.get(b) - IDF.get(a)).slice(0, 10) : [], side = (x, t) => x ? `<a data-side href="#/v/${encodeURIComponent(x.id)}" style="--c:${ink(x.id)}">${t}<b>${e(x.title)}</b></a>` : '<span></span>';
+  const seen = new Set(), said = new Set(), maker = row && clips.filter(x => x.uploader && x.uploader == c.uploader).length > 1;
+  const info = [SRC[c.platform] || c.platform, c.uploader].filter(Boolean).map(e); if (maker) info[1] = `<a href="#/by/${encodeURIComponent(c.uploader)}">${info[1]}</a>`; info.push(sec(c.duration_sec));
+  M.innerHTML = walked(c.title) + `<section class="head" style="--c:${ink(c.id)}"><div><h1 class="${c.title.length > 22 ? 'long' : ''}">${e(c.title)}</h1><p class="q">${linked(c.summary, new Set())}</p><p class="info">${info.join('，')}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}<br>${web ? `<a href="${e(c.url)}" target="_blank" rel="noopener noreferrer">看原本的影片</a>　` : ''}<a href="/inspect/${encodeURIComponent(c.id)}">完整分析</a></p>
+${top.length ? `<p class="tw"><span>順著看</span>${top.map(w => `<a href="${wordHref(w)}">${e(w)}</a>`).join('')}</p>` : ''}
+${row ? `<button class="pill" id="star" aria-pressed="${!!row.starred}">${row.starred ? '★ 已加星號' : '★ 加星號'}</button>` : ''}
+<div class="note"><label for="nt">我為什麼留這支</label><textarea id="nt" maxlength="500" placeholder="這支要拿來做什麼？">${e(c.note)}</textarea></div>${row ? '<div class="onsh"></div>' : ''}</div>
 ${c.has_video ? `<video class="vid" id="v" src="/api/stream/${encodeURIComponent(c.id)}" ${c.cells[0] ? `poster="/keyframe/${c.cells[0].keyframe_id}"` : ''} controls playsinline preload="metadata"></video>` : `<div>${kf(c.cells[0]?.keyframe_id)}<p class="info">影片檔不在這台電腦上，只剩截圖。</p></div>`}</section>
-<section class="beats"><h2>一格一格看</h2><div class="bg">${c.cells.map((k, i) => `<div class="bt"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="cr">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}</p><p class="d" title="${e(k.description)}">${e(k.description)}</p><button class="pill" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
-${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}"><span class="cr">${sec(s.start)}</span><span>${e(s.text)}</span></button></li>`).join('')}</ol></section>` : ''}
-<nav class="pn" aria-label="前後兩支">${at < 0 ? '' : side(view[at - 1], '上一支') + side(view[at + 1], '下一支')}</nav>`;
-  $$('[data-s]').forEach(b => b.onclick = () => { const v = $('#v'); if (!v) return; v.currentTime = +b.dataset.s; v.play().catch(() => {}); v.scrollIntoView({block: 'nearest'}); });
-  let t, saved = c.note; const row = clips.find(x => x.id == c.id), nt = $('#nt');
+<section class="beats"><h2>一格一格看</h2><div class="bg">${c.cells.map((k, i) => `<div class="bt"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="cr">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}</p><p class="d" title="${e(k.description)}">${linked(k.description, seen)}</p><button class="pill" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
+${rel.length ? `<section class="rel"><h2>接著看</h2><div class="rg">${rel.map(x => card(x.c, x.why)).join('')}</div></section>` : ''}
+${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}" class="cr" aria-label="從 ${sec(s.start)} 播放">${sec(s.start)}</button><span data-s="${s.start}">${linked(s.text, said)}</span></li>`).join('')}</ol></section>` : ''}
+<nav class="pn" aria-label="前後兩支">${at < 0 ? '' : side(seq[at - 1], '上一支') + side(seq[at + 1], '下一支')}</nav>`;
+  $$('[data-side]').forEach(a => a.onclick = () => swap = true);
+  $$('[data-s]').forEach(b => b.onclick = ev => { if (ev.target.closest('a')) return; const v = $('#v'); if (!v) return; v.currentTime = +b.dataset.s; v.play().catch(() => {}); v.scrollIntoView({block: 'nearest'}); });
+  const panel = () => {
+    const box = $('.onsh'); if (!box) return; const on = onShelves(row), auto = shelves.filter(s => !s.set.has(row.id) && s.query && match(row, split(s.query))), n = s => rel.filter(x => s.set.has(x.c.id)).length;
+    const rest = bySize().map(x => x[0]).filter(s => !on.includes(s)), hint = rest.filter(s => !auto.includes(s) && n(s)).sort((a, b) => n(b) - n(a)).slice(0, 3), open = box.querySelector('details')?.open;
+    box.innerHTML = `<p class="lb2">放在哪個架子</p><div class="ps">${on.map(s => `<span class="mem"><a href="#/s/${s.id}">${e(s.name)}</a><button data-rm="${s.id}" aria-label="從「${e(s.name)}」拿下來" title="拿下來">×</button></span>`).join('')}${auto.map(s => `<span class="mem"><a href="#/s/${s.id}" title="搜尋「${e(s.query)}」自動放進來的">${e(s.name)}（自動）</a></span>`).join('')}${hint.map(s => `<button class="pill" data-ad="${s.id}">放到「${e(s.name)}」，有 ${n(s)} 支相近的在那</button>`).join('')}</div><details ${open ? 'open' : ''}><summary>其他架子</summary><div class="ps">${rest.filter(s => !hint.includes(s)).map(s => `<button class="pill" data-ad="${s.id}">${e(s.name)}</button>`).join('')}${newForm}</div></details>`;
+    box.querySelectorAll('[data-ad],[data-rm]').forEach(b => b.onclick = () => shelve(shelves.find(s => s.id == (b.dataset.ad || b.dataset.rm)), row, !!b.dataset.ad)); wireForm(box.querySelector('form'), row);
+  };
+  panel(); refresh = panel;
+  if ($('#star')) $('#star').onclick = async () => { const on = !row.starred; try { await api('/api/annotate/' + encodeURIComponent(c.id), {starred: on}); row.starred = on; $('#star').setAttribute('aria-pressed', on); $('#star').textContent = on ? '★ 已加星號' : '★ 加星號'; } catch (x) { say('沒有成功：' + x.message, true); } };
+  let t, saved = c.note; const nt = $('#nt');
   const put = async () => { clearTimeout(t); const v = nt.value; if (v == saved) return; try { await api('/api/annotate/' + encodeURIComponent(c.id), {note: v}); saved = v; if (row) { row.note = v.trim(); hay(row); } say('已存'); } catch (x) { say('沒有存到：' + x.message, true); } };
   nt.oninput = () => { clearTimeout(t); t = setTimeout(put, 600); }; nt.onblur = put;
   let line = Promise.resolve(); // one at a time: two quick clicks must not race on the board's rev
@@ -111,14 +237,13 @@ ${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.seg
     const k = c.cells[+b.dataset.c];
     try {
       await (dirty ? push() : saving);
-      if (!has(k)) { if (!board) await newBoard(); board = (await api(`/api/boards/${board.id}/add`, {video_id: c.id, t_sec: k.t_sec, dur_sec: k.dur_sec, note: ''})).board; say('已加入「我要做的」'); }
+      if (!has(k)) { if (!board) await newBoard(); if (row) row.used = 1; board = (await api(`/api/boards/${board.id}/add`, {video_id: c.id, t_sec: k.t_sec, dur_sec: k.dur_sec, note: ''})).board; say('已加入「我要做的」'); }
       else { const i = board.slots.findIndex(s => s.video_id == c.id && Math.abs(s.t_sec - k.t_sec) < .01); if (board.slots[i].note) say('這一格你寫過字，到「我要做的」裡面移除'); else { board.slots.splice(i, 1); await push(); say('已拿掉'); } }
     } catch (x) { if (!blocked) say('沒有成功：' + x.message, true); }
     b.setAttribute('aria-pressed', !!has(k)); b.textContent = has(k) ? '已加入' : '用這一格'; nav();
   }));
-  const i = view.findIndex(x => x.id == c.id), go = d => { if (view[i + d]) { sel = i + d; location.hash = '#/v/' + encodeURIComponent(view[i + d].id); } };
-  const back = () => location.hash = '#/';
-  onkey = k => { if (k.target.closest('textarea,input,video')) return; if (k.key == 'Escape') back(); else if (i >= 0 && k.key == 'ArrowLeft') go(-1); else if (i >= 0 && k.key == 'ArrowRight') go(1); };
+  const go = d => { const x = seq[at + d]; if (x) { if (seq == view) sel = at + d; swap = true; location.hash = '#/v/' + encodeURIComponent(x.id); } };
+  onkey = k => { if (k.target.closest('textarea,input,video')) return; if (k.key == 'Escape') stepBack(); else if (at >= 0 && k.key == 'ArrowLeft') go(-1); else if (at >= 0 && k.key == 'ArrowRight') go(1); };
 }
 
 /* ---- board ---- */
@@ -197,18 +322,19 @@ ${S.map((s, i) => `<div class="slot" style="--c:${ink(s.video_id)}"><button clas
 }
 
 /* ---- boot ---- */
-const hay = c => c.hay = [c.title, c.raw_title, c.uploader, c.note, c.summary, c.group_name].join(' ').toLowerCase();
+const hay = c => c.hay = [c.title, c.raw_title, c.uploader, c.note, c.summary, ...onShelves(c).map(s => s.name)].join(' ').toLowerCase();
 function go() {
-  const my = ++token; if (dirty && !blocked) push().catch(() => {}); stop(); clearInterval(snowT); onkey = null; M.style.minHeight = ''; nav(); const h = location.hash;
-  if (h.startsWith('#/make')) make(); else if (h.startsWith('#/v/')) clipPage(decodeURIComponent(h.slice(4)), my); else home(); scrollTo(0, 0);
+  const my = ++token; if (dirty && !blocked) push().catch(() => {}); stop(); clearInterval(snowT); $('.dock')?.remove(); onkey = refresh = null; M.style.minHeight = ''; nav(); const h = location.hash;
+  if (h.startsWith('#/make')) make(); else if (h.startsWith('#/v/')) clipPage(decodeURIComponent(h.slice(4)), my); else if (/^#\/(w|by|s)\/./.test(h)) { const [, k, v] = h.match(/^#\/(\w+)\/(.*)/); listPage(k, decodeURIComponent(v), my); } else home(); scrollTo(0, 0);
 }
 addEventListener('keydown', k => { if (onkey && !k.metaKey && !k.ctrlKey && !k.altKey && !k.isComposing) onkey(k); });
 (async () => {
   M.innerHTML = '<p class="empty px">讀取中</p>';
   try {
-    const [a, b] = await Promise.all([api('/api/clips'), api('/api/boards')]); clips = a.clips; boards = b.boards;
-    clips.forEach((c, i) => { c.no = clips.length - i; hay(c); });
+    const [a, b, d] = await Promise.all([api('/api/clips'), api('/api/boards'), api('/api/shelves')]); clips = a.clips; boards = b.boards;
+    clips.forEach((c, i) => c.no = clips.length - i); d.shelves.forEach(s => { s.set = new Set(s.video_ids); shelves.push(s); }); clips.forEach(hay); learn();
     const id = +store.get('rsBoard'), pickId = boards.some(x => x.id == id) ? id : boards[0]?.id; if (pickId) await useBoard(pickId);
   } catch (x) { M.innerHTML = `<p class="empty">片庫讀不到：${e(x.message)}</p>`; return; }
   filter(); addEventListener('hashchange', go); go();
+  lookup(shelves.flatMap(s => split(s.query))).then(() => refresh?.());
 })();

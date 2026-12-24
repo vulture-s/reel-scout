@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from reel_scout import boards, config, databank, db
+from reel_scout import annotate, boards, config, databank, db, shelves
 from reel_scout.inspector import make_inspect_server
 
 
@@ -84,6 +84,7 @@ def test_v25_library_gains_boards_and_keeps_its_rows(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "old.db"))
     with monkeypatch.context() as m:
         m.setattr(db, "_BOARDS_SQL", "")
+        m.setattr(db, "_SHELVES_SQL", "")
         c = db.init_db()
     c.execute("UPDATE schema_version SET version = 25")
     c.execute("INSERT INTO videos (id, url, platform, platform_id) "
@@ -94,7 +95,7 @@ def test_v25_library_gains_boards_and_keeps_its_rows(tmp_path, monkeypatch):
     db.init_db(c)
     assert c.execute("SELECT version FROM schema_version").fetchone()[0] == db.SCHEMA_VERSION
     assert c.execute("SELECT COUNT(*) FROM videos").fetchone()[0] == 1
-    assert boards.list_boards(c) == []
+    assert boards.list_boards(c) == [] and shelves.list_shelves(c) == []
     c.close()
 
 
@@ -153,3 +154,68 @@ def test_board_writes_go_through_the_cross_site_guard(call, conn):
     assert call("POST", "/api/boards", {"title": "x"}, Origin="https://evil.example")[0] == 403
     assert call("POST", "/api/boards", {"title": "x"}, Host="evil.example")[0] == 403
     assert boards.list_boards(conn) == []
+
+
+def _on(conn, shelf_id):
+    return shelves.get_shelf(conn, shelf_id)["video_ids"]
+
+
+def test_existing_groups_are_shelves_and_a_clip_can_be_on_several(conn):
+    annotate.set_annotation(conn, "v1", note="why", group="Editing", create_group=True)
+    old = shelves.list_shelves(conn)[0]
+    assert (old["name"], old["video_ids"]) == ("Editing", ["v1"])
+    new = shelves.create_shelf(conn, "Openings", " box ")
+    assert new["query"] == "box"
+    shelves.add_item(conn, new["id"], "v1")
+    shelves.add_item(conn, new["id"], "v1")  # twice is once
+    assert _on(conn, old["id"]) == _on(conn, new["id"]) == ["v1"]
+    assert {g["name"]: g["video_count"] for g in annotate.list_groups(conn)} == {
+        "Editing": 1, "Openings": 1}
+
+
+def test_taking_a_clip_off_one_shelf_leaves_everything_else(conn):
+    annotate.set_annotation(conn, "v1", note="why", group="A", create_group=True)
+    a = shelves.list_shelves(conn)[0]["id"]
+    b = shelves.create_shelf(conn, "B")["id"]
+    shelves.add_item(conn, a, "v1")
+    shelves.add_item(conn, b, "v1")
+    assert shelves.remove_item(conn, a, "v1")["video_ids"] == []
+    assert _on(conn, b) == ["v1"]
+    assert annotate.get(conn, "v1")["note"] == "why"
+
+
+def test_removing_a_shelf_keeps_the_clips(conn):
+    s = shelves.create_shelf(conn, "A", "box")["id"]
+    shelves.add_item(conn, s, "v1")
+    annotate.remove_group(conn, s)
+    assert shelves.list_shelves(conn) == []
+    assert conn.execute("SELECT COUNT(*) FROM shelf_items").fetchone()[0] == 0
+    assert db.get_video(conn, "v1") is not None
+
+
+def test_shelves_over_http(call):
+    sid = json.loads(call("POST", "/api/shelves", {"name": "A"})[1])["shelf"]["id"]
+    assert call("POST", "/api/shelves", {"name": "a"})[0] == 409
+    assert call("POST", "/api/shelves/%d/add" % sid, {"video_id": "v2"})[0] == 200
+    assert call("POST", "/api/shelves/%d/add" % sid, {"video_id": "nope"})[0] == 404
+    assert call("POST", "/api/shelves/%d/add" % sid, {"video_id": 5})[0] == 404
+    assert call("POST", "/api/shelves/99/add", {"video_id": "v2"})[0] == 404
+    assert call("POST", "/api/shelves/%d" % sid, {})[0] == 404
+    assert call("POST", "/api/shelves", {"name": "B"}, Origin="https://evil.example")[0] == 403
+    got = json.loads(call("GET", "/api/shelves")[1])["shelves"]
+    assert [(s["name"], s["video_ids"]) for s in got] == [("A", ["v2"])]
+
+
+def test_mcp_group_filter_sees_every_shelf(conn):
+    from reel_scout.mcp import tools
+    annotate.set_annotation(conn, "v1", group="A", create_group=True)
+    b = shelves.create_shelf(conn, "B")["id"]
+    for v in ("v1", "v2"):
+        shelves.add_item(conn, b, v)
+    out = json.loads(tools._tool_list_annotations({"group": "B"})["content"][0]["text"])
+    assert [r["video_id"] for r in out["annotations"]] == ["v1", "v2"]
+
+
+def test_a_clip_on_a_board_is_marked_used(conn):
+    _new(conn, _slot("v1"))
+    assert {c["id"]: c["used"] for c in databank.list_clips(conn)} == {"v1": 1, "v2": 0}

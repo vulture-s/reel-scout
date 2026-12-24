@@ -1840,21 +1840,22 @@ def _tool_mark(args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _tool_list_annotations(args: Dict[str, Any]) -> Dict[str, Any]:
-    from .. import annotate as ann_mod, db
+    from .. import annotate as ann_mod, db, shelves
 
     conn = db.init_db()
     try:
         groups = ann_mod.list_groups(conn)
         rows = list(ann_mod.all_annotations(conn).values())
-        if args.get("starred_only"):
-            rows = [r for r in rows if r.get("starred")]
         want = args.get("group")
         if want not in (None, ""):
             try:
                 gid = ann_mod.resolve_group(conn, want)
             except ann_mod.AnnotateError as exc:
                 return _error_result(str(exc))
-            rows = [r for r in rows if r.get("group_id") == gid]
+            # A clip can be in several groups; the annotation row names only one.
+            rows = [ann_mod.get(conn, v) for v in shelves.get_shelf(conn, gid)["video_ids"]] if gid else []
+        if args.get("starred_only"):
+            rows = [r for r in rows if r.get("starred")]
         return _text_result({"groups": groups, "annotations": rows})
     finally:
         conn.close()

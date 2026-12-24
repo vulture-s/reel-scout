@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import (annotate, boards, config, databank, db, i18n, label_shots,
-               marks as marks_mod, theme)
+               marks as marks_mod, shelves, theme)
 from .viewer import build_video_view
 from .utils import paths as media_paths
 
@@ -1129,7 +1129,8 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 return
             if not (path.startswith("/api/annotate/") or path == "/api/groups"
                     or path.startswith("/api/groups/")
-                    or path == "/api/boards" or path.startswith("/api/boards/")):
+                    or path == "/api/boards" or path.startswith("/api/boards/")
+                    or path == "/api/shelves" or path.startswith("/api/shelves/")):
                 self._send(404, "not found")
                 return
             try:
@@ -1156,7 +1157,8 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 return
             conn = db.get_connection()
             try:
-                api = boards if path.startswith("/api/boards") else annotate
+                api = (boards if path.startswith("/api/boards") else
+                       shelves if path.startswith("/api/shelves") else annotate)
                 status, body = api.handle_api(conn, "POST", path, payload)
             finally:
                 conn.close()
@@ -1206,9 +1208,11 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 else:
                     self._send(200, found[0], found[1], {"Cache-Control": "no-cache"})
                 return
-            if path in ("/api/clips", "/api/find", "/api/boards") or path.startswith(
+            if path in ("/api/clips", "/api/find", "/api/boards", "/api/shelves") or path.startswith(
                     ("/api/clips/", "/api/boards/")):
-                if not path.startswith("/api/boards"):
+                if path == "/api/shelves":
+                    status, body = shelves.handle_api(conn, "GET", path, None)
+                elif not path.startswith("/api/boards"):
                     status, body = databank.handle_api(conn, path, urlsplit(self.path).query)
                 else:
                     status, body = boards.handle_api(conn, "GET", path, None)

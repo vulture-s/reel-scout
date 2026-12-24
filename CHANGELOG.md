@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`/scout` is browsed, not classified.** Words in a clip's title, summary,
+  shot descriptions and transcript link to every other clip that mentions them,
+  each result saying where it was found; a maker's name lists their clips; each
+  clip suggests a few related ones with the reason. Groups become shelves: a
+  clip can be on several, clips are dragged onto them, and a search can be saved
+  as a shelf that fills itself. Existing groups are the first shelves; nothing is
+  moved, and nothing is filed automatically. The front page filters by source,
+  length and month instead of model-judged openings. Two new tables (schema v27).
 - **`/scout`: a new front page for the library, and shot boards.** Served by
   `reel-scout view` next to the existing pages. Search covers titles, notes,
   summaries, what was said and what the frames show; a clip opens as a grid of

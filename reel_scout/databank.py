@@ -49,12 +49,12 @@ def list_clips(conn: db.sqlite3.Connection) -> List[Dict[str, Any]]:
     rows = conn.execute(
         """SELECT v.id, v.platform, v.title, v.uploader, v.duration_sec, v.created_at,
                   a.summary, a.opening_type, a.content_type,
-                  n.note, n.starred, g.name AS group_name,
+                  n.note, n.starred,
+                  EXISTS (SELECT 1 FROM board_slots b WHERE b.video_id = v.id) AS used,
                   (SELECT k.id FROM keyframes k WHERE k.video_id = v.id AND """ + db._CURRENT_RUN + """
                     ORDER BY k.timestamp_sec LIMIT 1) AS keyframe_id
              FROM videos v JOIN analyses a ON a.video_id = v.id
              LEFT JOIN video_annotations n ON n.video_id = v.id
-             LEFT JOIN annotation_groups g ON g.id = n.group_id
             WHERE v.status = 'analyzed'
             ORDER BY v.created_at DESC, v.id""").fetchall()
     from . import translate as tr
