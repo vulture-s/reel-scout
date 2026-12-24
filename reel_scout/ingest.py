@@ -51,6 +51,20 @@ def provenance(model: str) -> str:
     return model if model.startswith(AGENT_BACKEND + ":") else "%s:%s" % (AGENT_BACKEND, model)
 
 
+def _refuse_invalid(conn: Any, video_id: str, what: str) -> None:
+    """Same refusal `scorer.score_video` makes, for the agent route.
+
+    A clip marked invalid has no real visual layer; an analysis or a score
+    written for it is a plausible-looking artifact made from nothing, which is
+    exactly what the mark exists to keep out of the corpus.
+    """
+    if validity.is_invalid(conn, video_id):
+        row = db.get_video(conn, video_id)
+        raise ValueError(
+            "refusing to ingest %s for %s: it is marked invalid (%s)"
+            % (what, video_id, row["error_message"] if row else ""))
+
+
 def normalize_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
     """Coerce arbitrary user weights into a set that sums to 1.0.
 
@@ -266,6 +280,7 @@ def ingest_analysis(
 
     if not isinstance(payload, dict):
         raise ValueError("analysis payload must be a JSON object")
+    _refuse_invalid(conn, video_id, "an analysis")
     if not str(payload.get("summary") or "").strip():
         raise ValueError("missing required field: summary")
     # The two above are worded for whoever wrote the payload. This is the rule
@@ -309,6 +324,7 @@ def ingest_score(
     """
     from .scorer import VideoScore
 
+    _refuse_invalid(conn, video_id, "a score")
     missing = [d for d in _DIMENSIONS if payload.get(d) is None]
     if missing:
         raise ValueError("missing required dimension(s): %s" % ", ".join(missing))
