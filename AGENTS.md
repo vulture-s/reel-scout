@@ -51,7 +51,8 @@ route, a subprocess call or a batch step, check the matching test still passes
 5. **Keying by something that is reused** (a "new" row another process added, a
    label/slug shared by two reels, a local path re-exported, a model label
    overriding a human one). `tests/test_batch_liveness.py`,
-   `tests/test_storyboard_export.py` (slug and same-path cases: open #199, #200).
+   `tests/test_storyboard_export.py`, `tests/test_batch_slug_collision.py`,
+   `tests/test_local_file_recut.py`.
 6. **Units and formats** -- sample rate (PANNs wants 32 kHz:
    `tests/test_panns_sample_rate.py`), path rewriting
    (`tests/test_ffprobe_bin.py`).

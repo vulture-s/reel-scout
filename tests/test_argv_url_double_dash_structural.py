@@ -1,6 +1,6 @@
 """Structural guard: a URL placed in a child-process argv is always preceded by "--".
 
-Bug class (docs/known-bug-classes.md §4): a URL that starts with "-" (from a
+Bug class (AGENTS.md, bug class 4): a URL that starts with "-" (from a
 pasted list, a doc, an MCP caller) is parsed by yt-dlp as an *option* --
 `--exec`, `--config-location`, `-o` -- i.e. argument injection. #184 put "--"
 before the URL in each crawler and tests those call sites one by one

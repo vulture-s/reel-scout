@@ -1,6 +1,6 @@
 """Structural guard: every CLI subcommand's failure path must exit non-zero.
 
-Bug class (recurring — see docs/known-bug-classes.md §1): a handler prints
+Bug class (recurring — see AGENTS.md, bug class 1): a handler prints
 "Error: …" / "Video not found" and then returns None, so the shell sees rc 0.
 `batch` (and any script or agent driving the CLI) judges success by rc, so a
 quiet failure is recorded as done. PR #198 fixed this for score/export bundle;
@@ -91,6 +91,7 @@ def _failing_invocations(tmp, make_files=True):
         "mark": ["mark", MISSING_ID, "--at", "1", "--label", "x"],
         "inspect": ["inspect", MISSING_ID, "--no-open"],
         "translate": ["translate", MISSING_ID],
+        "search-sound": ["search-sound", ""],
         "storyboard-diff": ["storyboard-diff", MISSING_ID, missing_file],
         "shot-size": ["shot-size", MISSING_ID],
         "motion": ["motion", MISSING_ID],
@@ -132,22 +133,25 @@ NO_FAILURE_INPUT = {
     "db health": "report over an empty DB",
     "db backfill-shots": "no-op on an empty DB",
     "db check-invalid": "report over an empty DB",
+    "db check-llm-residue": "report over an empty DB; a missing DB exits 2",
+    "db backfill-loudness": "no-op on an empty DB",
+    "db backfill-clap": "no-op on an empty DB; a missing extra exits 2 once a clip needs it",
+    "coverage": "report over an empty DB",
     "config show": "prints resolved config",
     "config check": "probes external tools; result depends on the host",
 }
 
-# Ratchet: these still exit 0 on the failing invocation above (baseline taken
-# 2026-10-09 on master de60655). It may only shrink: the size can never exceed
-# KNOWN_RC0_BASELINE, and nothing outside this set may exit 0. score/export are
-# fixed by open PR #198. A listed command that starts exiting non-zero only
+# Ratchet: these still exit 0 on the failing invocation above (14 on 2026-10-09;
+# 11 since crawl was fixed in #244 and score/export in #198). It may only
+# shrink: the size can never exceed KNOWN_RC0_BASELINE, and nothing outside
+# this set may exit 0. A listed command that starts exiting non-zero only
 # *warns* (asking for its removal) instead of failing, so fix PRs that are in
 # flight in parallel do not turn each other's CI red by merge order.
 KNOWN_RC0 = {
-    "browse", "compare", "crawl", "export", "ingest analysis", "ingest score",
-    "ingest vision", "motion", "research", "score", "shot-size", "show",
-    "storyboard-diff", "translate",
+    "browse", "compare", "ingest analysis", "ingest score", "ingest vision",
+    "motion", "research", "shot-size", "show", "storyboard-diff", "translate",
 }
-KNOWN_RC0_BASELINE = 14
+KNOWN_RC0_BASELINE = 11
 
 
 def _block_side_effects(monkeypatch):
@@ -224,10 +228,6 @@ def test_failure_path_exits_nonzero(name, temp_db, tmp_path, monkeypatch, capsys
 # `score` rc 0 -> item_scored. So any subcommand batch invokes MUST be outside
 # KNOWN_RC0, or a quiet failure becomes a "done" row. The subcommand list is
 # read from batch.py's source, so a new self_cmd("...") step is covered too.
-#
-# export/score are the #198 pair (open PR, review-only). Once it lands, empty
-# this set; it may never gain a member.
-BATCH_STEPS_STILL_RC0_PENDING_FIX = {"export", "score"}
 
 
 def _batch_self_cmd_steps():
@@ -253,12 +253,10 @@ def test_batch_finds_its_self_cmd_steps():
 
 def test_batch_steps_exit_nonzero_on_failure():
     steps = _batch_self_cmd_steps()
-    trusted_but_rc0 = sorted((steps & KNOWN_RC0) - BATCH_STEPS_STILL_RC0_PENDING_FIX)
+    trusted_but_rc0 = sorted(steps & KNOWN_RC0)
     assert not trusted_but_rc0, (
         "batch judges %s by exit code, but they exit 0 on failure (KNOWN_RC0). "
         "Fix the handler before batch relies on it." % trusted_but_rc0)
-    assert BATCH_STEPS_STILL_RC0_PENDING_FIX <= {"export", "score"}, (
-        "BATCH_STEPS_STILL_RC0_PENDING_FIX may only shrink.")
     for step in steps:
         assert step in _failing_invocations("/x", make_files=False), (
             "batch step %r has no failing invocation in this file." % step)

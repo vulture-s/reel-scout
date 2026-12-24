@@ -1,7 +1,7 @@
 """Structural guard: every HTTP write verb in the package goes through
 `inspector.write_refusal` before it reads a body or touches the database.
 
-Bug class (recurring — docs/known-bug-classes.md §3): a localhost server that
+Bug class (recurring — AGENTS.md, bug class 3): a localhost server that
 accepts writes without a Host/Origin check is writable by any page in the same
 browser (CSRF) and, via DNS rebinding, by any site at all. #183 fixed the
 inspector's do_POST; this scans *every* BaseHTTPRequestHandler subclass in
