@@ -4,6 +4,9 @@ const e = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) +
 const M = $('#m'), still = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const kf = id => id == null ? '' : `<img src="/keyframe/${encodeURIComponent(id)}" alt="" loading="lazy" draggable="false">`;
 const sec = n => { n = +n || 0; return n < 60 ? `${Math.round(n * 10) / 10} 秒` : `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`; };
+const INKS = ['#4aa3e0', '#ee8a45', '#cfe8b6', '#8fbbd6'];
+const ink = id => INKS[[...String(id)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % INKS.length];
+const by = c => [SRC[c.platform] || c.platform, c.uploader, sec(c.duration_sec)].filter(Boolean).map(e).join('，');
 const SRC = {instagram: 'Instagram', youtube: 'YouTube', threads: 'Threads', tiktok: 'TikTok', local: '本機檔'};
 const store = {get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} }};
 let clips = [], view = [], sel = 0, shown = 24, board = null, boards = [], token = 0, onkey = null, sayT = 0;
@@ -20,7 +23,6 @@ async function api(path, body) {
   if (!r.ok) throw Object.assign(new Error(d.error || r.status), {status: r.status});
   return d;
 }
-function keys(list) { $('#keys').innerHTML = list.map(([k, t, , kb]) => `<button class="${kb ? 'kb' : ''}"><b>${k}</b>${t}</button>`).join(''); $$('#keys button').forEach((b, i) => b.onclick = list[i][2]); }
 function nav() { const h = location.hash; $('#nav').innerHTML = `<a href="#/" ${h.startsWith('#/make') ? '' : 'aria-current="page"'}>片庫</a><a href="#/make" ${h.startsWith('#/make') ? 'aria-current="page"' : ''}>我要做的${board && board.slots.length ? ' ' + board.slots.length : ''}</a>`; }
 
 /* ---- find ---- */
@@ -38,7 +40,7 @@ function paintList() {
 }
 function paintWall() {
   $('.wall').hidden = !view.length;
-  $('.wall .g').innerHTML = view.slice(0, shown).map(c => `<a href="#/v/${encodeURIComponent(c.id)}">${kf(c.keyframe_id)}<h3>${e(c.title)}</h3></a>`).join('');
+  $('.wall').innerHTML = view.slice(0, shown).map(c => `<a href="#/v/${encodeURIComponent(c.id)}"><div class="im">${kf(c.keyframe_id)}</div><p class="cr">${by(c)}</p><h2>${e(c.title)}</h2></a>`).join('');
   $('#more').hidden = shown >= view.length;
 }
 let playT = 0;
@@ -49,16 +51,17 @@ function pick(i, scroll) {
   if (scroll) r?.scrollIntoView({block: 'nearest'});
   clearTimeout(playT);
   if (!c) { $('.scr').innerHTML = ''; return; }
-  $('.scr').innerHTML = `<div class="v">${kf(c.keyframe_id)}</div><h2>${e(c.title)}</h2>${why(c) ? `<p class="px">${e(why(c))}</p>` : ''}<p>${e(c.note || (c.title_by_model ? '' : c.summary))}</p><p class="dim">${SRC[c.platform] || e(c.platform)}，${e(c.uploader)}${c.group_name ? '，' + e(c.group_name) : ''}</p><a class="btn" href="#/v/${encodeURIComponent(c.id)}">打開這支</a>`;
+  $('.hero').style.setProperty('--c', ink(c.id));
+  $('.scr').innerHTML = `<div class="v">${kf(c.keyframe_id)}</div><div><h2>${e(c.title)}</h2><p>${why(c) ? e(why(c)) + '<br>' : ''}${by(c)}</p><a class="pill" href="#/v/${encodeURIComponent(c.id)}">打開這支</a></div>`;
   // Wait until the selection settles: holding an arrow key must not open a stream per row.
   if (!still && innerWidth > 820) playT = setTimeout(() => { const v = $('.scr .v'); if (v) v.innerHTML = `<video src="/api/stream/${encodeURIComponent(c.id)}" ${c.keyframe_id == null ? '' : `poster="/keyframe/${c.keyframe_id}"`} muted loop autoplay playsinline></video>`; }, 350);
 }
 function home() {
   const groups = [...new Set(clips.map(c => c.group_name).filter(Boolean))].sort();
-  M.innerHTML = `<section class="find"><div><div class="q"><label for="q">找</label><input id="q" type="search" autocomplete="off" placeholder="片名、說過的話、畫面裡的東西" value="${e(F.q)}"></div>
-<div class="tabs" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${groups.length ? `<select id="grp" aria-label="分組"><option value="">所有分組</option>${groups.map(g => `<option ${g == F.group ? 'selected' : ''}>${e(g)}</option>`).join('')}</select>` : ''}<span class="n" role="status"></span></div>
-<div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div><aside class="scr"></aside></section>
-<section class="wall"><h2>看畫面找</h2><div class="g"></div><button class="btn" id="more">再多看一些</button></section>`;
+  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><aside class="scr"></aside></div>
+<div class="db"><p class="dh"><span class="n" role="status"></span><span class="kb">↑↓ 選　Enter 打開</span></p><div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div></section>
+<div class="kinds" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${groups.length ? `<select id="grp" aria-label="分組"><option value="">所有分組</option>${groups.map(g => `<option ${g == F.group ? 'selected' : ''}>${e(g)}</option>`).join('')}</select>` : ''}</div>
+<section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>`;
   const open = () => { if (view[sel]) location.hash = '#/v/' + encodeURIComponent(view[sel].id); }, step = d => view.length && pick(Math.max(0, Math.min(view.length - 1, sel + d)), true);
   let t; const search = async v => { F.q = v; await lookup(); if (F.q != v || !$('.list')) return; filter(); paintList(); };
   $('#q').oninput = x => { clearTimeout(t); t = setTimeout(() => search(x.target.value), 160); };
@@ -74,22 +77,22 @@ function home() {
     else if (k.key == '/' && !typing) { k.preventDefault(); $('#q').focus(); }
     else if (k.key == 'Escape' && typing) { clearTimeout(t); $('#q').value = F.q = ''; filter(); paintList(); }
   };
-  keys([['↑', '上一筆', () => step(-1), 1], ['↓', '下一筆', () => step(1), 1], ['Enter', '打開', open], ['/', '找', () => $('#q').focus()]]);
   const keep = sel; filter(); paintList(); if (keep && view[keep]) pick(keep, true);
 }
 
 /* ---- clip ---- */
 async function clipPage(id, my) {
-  M.innerHTML = '<p class="empty px">讀取中</p>'; keys([]);
+  M.innerHTML = '<p class="empty px">讀取中</p>';
   let c; try { c = (await api('/api/clips/' + encodeURIComponent(id))).clip; } catch (x) { if (my == token) M.innerHTML = `<p class="empty">找不到這支片。<a href="#/">回片庫</a></p>`; return; }
   if (my != token) return;
   const has = k => board && board.slots.some(s => s.video_id == c.id && Math.abs(s.t_sec - k.t_sec) < .01);
-  M.innerHTML = `<section class="clip"><div><h1>${e(c.title)}</h1><p class="meta dim">${SRC[c.platform] || e(c.platform)}，${e(c.uploader)}，${sec(c.duration_sec)}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}</p><p class="sum">${e(c.summary)}</p>
-<div class="fld"><label for="nt">我為什麼留這支</label><textarea id="nt" maxlength="500" placeholder="這支要拿來做什麼？">${e(c.note)}</textarea></div>
-<div class="act"><a class="btn" href="${/^https?:/i.test(c.url) ? e(c.url) : '#/'}" ${/^https?:/i.test(c.url) ? 'target="_blank" rel="noopener noreferrer"' : 'hidden'}>看原本的</a><a class="btn" href="/inspect/${encodeURIComponent(c.id)}">完整分析</a></div></div>
-<div class="v">${c.has_video ? `<video id="v" src="/api/stream/${encodeURIComponent(c.id)}" controls playsinline preload="metadata"></video>` : kf(c.cells[0]?.keyframe_id) + '<p class="dim">影片檔不在這台電腦上，只剩截圖。</p>'}</div></section>
-<section class="cells"><h2>一格一格看</h2><div class="g">${c.cells.map((k, i) => `<div class="cell"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="px">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}</p><p class="d" title="${e(k.description)}">${e(k.description)}</p><button class="btn" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
-${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}"><span class="px">${sec(s.start)}</span><span>${e(s.text)}</span></button></li>`).join('')}</ol></section>` : ''}`;
+  const web = /^https?:/i.test(c.url), at = view.findIndex(x => x.id == c.id), side = (x, t) => x ? `<a href="#/v/${encodeURIComponent(x.id)}" style="--c:${ink(x.id)}">${t}<b>${e(x.title)}</b></a>` : '<span></span>';
+  M.innerHTML = `<section class="head" style="--c:${ink(c.id)}"><div><h1 class="${c.title.length > 22 ? 'long' : ''}">${e(c.title)}</h1><p class="q">${e(c.summary)}</p><p class="info">${by(c)}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}<br>${web ? `<a href="${e(c.url)}" target="_blank" rel="noopener noreferrer">看原本的影片</a>　` : ''}<a href="/inspect/${encodeURIComponent(c.id)}">完整分析</a></p>
+<div class="note"><label for="nt">我為什麼留這支</label><textarea id="nt" maxlength="500" placeholder="這支要拿來做什麼？">${e(c.note)}</textarea></div></div>
+${c.has_video ? `<video class="vid" id="v" src="/api/stream/${encodeURIComponent(c.id)}" ${c.cells[0] ? `poster="/keyframe/${c.cells[0].keyframe_id}"` : ''} controls playsinline preload="metadata"></video>` : `<div>${kf(c.cells[0]?.keyframe_id)}<p class="info">影片檔不在這台電腦上，只剩截圖。</p></div>`}</section>
+<section class="beats"><h2>一格一格看</h2><div class="bg">${c.cells.map((k, i) => `<div class="bt"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="cr">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}</p><p class="d" title="${e(k.description)}">${e(k.description)}</p><button class="pill" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
+${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}"><span class="cr">${sec(s.start)}</span><span>${e(s.text)}</span></button></li>`).join('')}</ol></section>` : ''}
+<nav class="pn" aria-label="前後兩支">${at < 0 ? '' : side(view[at - 1], '上一支') + side(view[at + 1], '下一支')}</nav>`;
   $$('[data-s]').forEach(b => b.onclick = () => { const v = $('#v'); if (!v) return; v.currentTime = +b.dataset.s; v.play().catch(() => {}); v.scrollIntoView({block: 'nearest'}); });
   let t, saved = c.note; const row = clips.find(x => x.id == c.id), nt = $('#nt');
   const put = async () => { clearTimeout(t); const v = nt.value; if (v == saved) return; try { await api('/api/annotate/' + encodeURIComponent(c.id), {note: v}); saved = v; if (row) { row.note = v.trim(); hay(row); } say('已存'); } catch (x) { say('沒有存到：' + x.message, true); } };
@@ -106,7 +109,6 @@ ${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.seg
   }));
   const i = view.findIndex(x => x.id == c.id), go = d => { if (view[i + d]) { sel = i + d; location.hash = '#/v/' + encodeURIComponent(view[i + d].id); } };
   const back = () => location.hash = '#/';
-  keys([['Esc', '回片庫', back], ...(i > 0 ? [['←', '上一支', () => go(-1)]] : []), ...(i >= 0 && view[i + 1] ? [['→', '下一支', () => go(1)]] : [])]);
   onkey = k => { if (k.target.closest('textarea,input,video')) return; if (k.key == 'Escape') back(); else if (i >= 0 && k.key == 'ArrowLeft') go(-1); else if (i >= 0 && k.key == 'ArrowRight') go(1); };
 }
 
@@ -158,18 +160,18 @@ const total = () => board.slots.reduce((a, s) => a + s.dur_sec, 0);
 function asText() { return [board.title || '我要做的', ...board.slots.map((s, i) => `${i + 1}. ${s.dur_sec} 秒　${s.note || '（還沒寫）'}\n   參考：${s.title || ''}（${s.uploader || ''}）${s.t_sec} 秒 ${s.url}`), `共 ${total().toFixed(1)} 秒`].join('\n'); }
 function asJson() { let at = 0; return JSON.stringify({title: board.title, beats: board.slots.map((s, i) => { const o = {index: i, start: +at.toFixed(2), end: +(at + s.dur_sec).toFixed(2), dur_sec: s.dur_sec, text: s.note, ref: {video_id: s.video_id, t_sec: s.t_sec, url: s.url}}; at += s.dur_sec; return o; })}, null, 2); }
 function make() {
-  stop(); keys([['Esc', '回片庫', () => location.hash = '#/']]); onkey = k => { if (k.key == 'Escape' && !k.target.closest('input,textarea,select')) location.hash = '#/'; };
-  const picker = `<div class="tabs pick">${boards.length > 1 ? `<select id="bd" aria-label="換一份" style="margin:0">${boards.map(b => `<option value="${b.id}" ${board && b.id == board.id ? 'selected' : ''}>${e(b.title || '未命名 ' + b.id)}</option>`).join('')}</select>` : ''}<button class="btn" id="nb">另開一份</button></div>`;
+  stop(); onkey = k => { if (k.key == 'Escape' && !k.target.closest('input,textarea,select')) location.hash = '#/'; };
+  const picker = `<div class="pick">${boards.length > 1 ? `<select id="bd" aria-label="換一份" style="margin:0">${boards.map(b => `<option value="${b.id}" ${board && b.id == board.id ? 'selected' : ''}>${e(b.title || '未命名 ' + b.id)}</option>`).join('')}</select>` : ''}<button class="pill" id="nb">另開一份</button></div>`;
   const wirePick = () => { $('#nb').onclick = async () => { try { if (dirty) await push(); await newBoard(); nav(); make(); } catch (x) { say('沒有成功：' + x.message, true); } }; if ($('#bd')) $('#bd').onchange = async x => { try { if (dirty) await push(); await useBoard(+x.target.value); nav(); } catch (q) { say('沒有成功：' + q.message, true); } make(); }; };
-  const head = `<h1>我要做的</h1>${board ? picker : ''}<div class="fld"><label for="pr">產品或題目</label><input id="pr" maxlength="120" value="${e(board?.title)}" placeholder="這次要拍什麼？"></div>`;
+  const head = `<h1>我要做的</h1>${board ? picker : ''}<div class="note"><label for="pr">產品或題目</label><input id="pr" maxlength="120" value="${e(board?.title)}" placeholder="這次要拍什麼？"></div>`;
   const wireTitle = () => { $('#pr').oninput = async x => { const v = x.target.value; if (!board) { try { await (make.creating ||= newBoard()); } catch (q) { say('沒有成功：' + q.message, true); return; } finally { make.creating = null; } } board.title = $('#pr')?.value ?? v; later(); }; };
-  if (!board || !board.slots.length) { M.style.minHeight = ''; M.innerHTML = `<div class="mk" style="min-height:60vh">${head}<p style="margin:26px 0 16px;max-width:36em">這份還是空的。到片庫打開一支片，在喜歡的那一格按「用這一格」，就會排到這裡。</p><a class="btn" href="#/">去片庫挑</a></div>`; wireTitle(); if (board) wirePick(); return; }
+  if (!board || !board.slots.length) { M.style.minHeight = ''; M.innerHTML = `<div class="mk" style="min-height:60vh">${head}<p style="margin:26px 0 16px;max-width:36em">這份還是空的。到片庫打開一支片，在喜歡的那一格按「用這一格」，就會排到這裡。</p><a class="pill" href="#/">去片庫挑</a></div>`; wireTitle(); if (board) wirePick(); return; }
   const y = scrollY, sl = $('.strip')?.scrollLeft || 0, S = board.slots; M.style.minHeight = M.offsetHeight + 'px';
-  M.innerHTML = `<div class="mk"><div class="mt"><div>${head}</div><div><div class="mon"></div><div class="pl"><button class="btn" id="pl">照秒數播一次</button><span class="tt"></span></div></div></div>
-<div class="strip">${S.map(s => `<div class="cl">${kf(s.keyframe_id)}<span></span><i class="tr" title="拉這裡改秒數"></i></div>`).join('')}</div>
+  M.innerHTML = `<div class="mk"><div class="mt"><div>${head}</div><div><div class="mon"></div><div class="pl"><button class="pill" id="pl">照秒數播一次</button><span class="tt"></span></div></div></div>
+<div class="strip">${S.map(s => `<div class="cl" style="--c:${ink(s.video_id)}">${kf(s.keyframe_id)}<span></span><i class="tr" title="拉這裡改秒數"></i></div>`).join('')}</div>
 <p class="hint">左右拖可以換順序，拉每一格的右邊可以改秒數。下面的清單也能上下拖。</p>
-${S.map((s, i) => `<div class="slot"><button class="grip" aria-label="第 ${i + 1} 格。拖拉換順序，或按上下方向鍵"><svg viewBox="0 0 14 26" aria-hidden="true">${[1, 11, 21].map(q => `<path d="M1 ${q}h4v4H1zM9 ${q}h4v4H9z"/>`).join('')}</svg></button><div class="th">${kf(s.keyframe_id)}</div><div class="ed"><label for="x${i}">第 ${i + 1} 格，換成我的畫面</label><textarea id="x${i}" data-x maxlength="1000" placeholder="我這邊要拍什麼？">${e(s.note)}</textarea><p class="dim" style="margin-top:6px">參考 <a href="#/v/${encodeURIComponent(s.video_id)}">${e(clips.find(c => c.id == s.video_id)?.title || s.title)}</a></p></div><div class="se"><label for="s${i}">秒數</label><input type="number" id="s${i}" data-n min="0" max="3600" step="0.1" value="${s.dur_sec}"></div><button class="btn rm" aria-label="移除第 ${i + 1} 格">移除</button></div>`).join('')}
-<div class="sum2"><span class="px" id="tot"></span><button class="btn" id="cp">複製文字</button><button class="btn" id="js">下載 JSON</button><button class="btn" id="pt">列印</button></div></div>`;
+${S.map((s, i) => `<div class="slot" style="--c:${ink(s.video_id)}"><button class="grip" aria-label="第 ${i + 1} 格。拖拉換順序，或按上下方向鍵"><svg viewBox="0 0 14 26" aria-hidden="true">${[1, 11, 21].map(q => `<path d="M1 ${q}h4v4H1zM9 ${q}h4v4H9z"/>`).join('')}</svg></button><div class="th">${kf(s.keyframe_id)}</div><div class="ed"><label for="x${i}">第 ${i + 1} 格，換成我的畫面</label><textarea id="x${i}" data-x maxlength="1000" placeholder="我這邊要拍什麼？">${e(s.note)}</textarea><p class="cr">參考 <a href="#/v/${encodeURIComponent(s.video_id)}">${e(clips.find(c => c.id == s.video_id)?.title || s.title)}</a></p></div><div class="se"><label for="s${i}">秒數</label><input type="number" id="s${i}" data-n min="0" max="3600" step="0.1" value="${s.dur_sec}"></div><button class="pill rm" aria-label="移除第 ${i + 1} 格">移除</button></div>`).join('')}
+<div class="sum2"><b id="tot"></b><button class="pill" id="cp">複製文字</button><button class="pill" id="js">下載 JSON</button><button class="pill" id="pt">列印</button></div></div>`;
   const st = $('.strip'), W = st.clientWidth - 2 * parseFloat(getComputedStyle(st).paddingLeft), pps = Math.max(14, W * .86 / Math.max(total(), 3));
   const lay = () => { $$('.cl').forEach((c, i) => { c.style.width = S[i].dur_sec * pps + 'px'; c.querySelector('span').textContent = sec(S[i].dur_sec); }); $('#tot').textContent = $('.tt').textContent = `共 ${total().toFixed(1)} 秒`; };
   lay(); show(0); scrollTo(0, y); st.scrollLeft = sl; requestAnimationFrame(() => M.style.minHeight = '');

@@ -22,3 +22,15 @@ Cubic 11 (俐方體11號)
 cubic-11.woff2 is the unmodified web font from https://github.com/ACh-K/Cubic-11
 (v1.500, Traditional Chinese pixel face), used by the /scout pages. Its licence
 text ships next to it as cubic-11-OFL.txt.
+
+Chiron Hei HK (昭源黑體)
+------------------------
+chiron-hei.woff2 is a subset (Big5 level 1, GB2312 level 1, Latin, punctuation;
+weights 400-500) of https://github.com/chiron-fonts/chiron-hei-hk, used by the
+/scout pages. Rarer characters fall back to the system font. Its licence text
+ships next to it as chiron-hei-OFL.txt.
+
+Tinos
+-----
+tinos.woff2 and tinos-b.woff2 are Latin slices of
+https://fonts.google.com/specimen/Tinos (OFL 1.1), used by the /scout pages.
