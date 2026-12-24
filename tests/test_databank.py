@@ -101,7 +101,7 @@ def test_v25_library_gains_boards_and_keeps_its_rows(tmp_path, monkeypatch):
 
 def test_placeholder_title_is_replaced_and_flagged(conn):
     clips = {c["id"]: c for c in databank.list_clips(conn)}
-    assert (clips["v1"]["title"], clips["v1"]["title_by_model"]) == ("opens a box.", True)
+    assert (clips["v1"]["title"], clips["v1"]["title_by_model"]) == ("This video opens a box.", True)
     assert (clips["v2"]["title"], clips["v2"]["title_by_model"]) == ("A real title", False)
 
 
@@ -235,8 +235,20 @@ def test_clip_page_carries_everything_the_old_inspector_showed(conn, call):
     how = json.loads(call("GET", "/api/clips/v1")[1])["clip"]["how"]
     assert [(s["start"], s["end"], s["family"], s["size"]) for s in how["shots"]] == [(0, 5, "none", "")]
     assert [(m["t"], m["label"], m["note"]) for m in how["marks"]] == [(1.5, "cut here", "why")]
-    assert ["怎麼開場", "畫面"] in how["facts"]
+    assert ["開場方式", "畫面"] in how["facts"]
     assert how["score"] is None and clip["post"] is None
     # The old page still works and points here.
     page = call("GET", "/inspect/v2")[1].decode()
     assert "/scout#/v/v2" in page and "&lt;b&gt;" not in page
+
+
+def test_a_title_taken_from_the_summary_reads_as_a_title():
+    def title(summary):
+        return databank._display_title("Video by someone", summary)[0]
+
+    assert title("這段影片講述了南希的故事，她是花店的老闆。後面還有。") == "南希的故事，她是花店的老闆。"
+    assert title("This video discusses how sound works. More.") == "How sound works."
+    # Nothing we recognise to strip: the sentence stays whole, never headless.
+    assert title("這段影片展示和解釋剪接。") == "這段影片展示和解釋剪接。"
+    assert title("The video by Ann features a logo.") == "The video by Ann features a logo."
+    assert databank._display_title("這段影片講述了我", "x") == ("這段影片講述了我", False)

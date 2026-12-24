@@ -142,6 +142,7 @@ textarea{resize:vertical;min-height:56px;display:block}::placeholder{color:inher
 .cl img{height:98px;object-fit:cover;pointer-events:none}.cl span{position:absolute;left:8px;bottom:0;font-size:15px;line-height:30px;white-space:nowrap}
 .cl .tr{position:absolute;right:0;top:0;bottom:0;width:14px;cursor:ew-resize;background:var(--c);touch-action:none}.cl .tr::after{content:"";position:absolute;left:6px;top:38%;height:24%;border-left:2px solid #000}
 .cl.now{outline:3px solid #fff;outline-offset:-3px}
+.kb{white-space:nowrap}
 .hint{color:var(--g);font-size:16px;margin:12px 0 34px}
 .slot{display:grid;grid-template-columns:44px 130px minmax(0,1fr) 92px auto;gap:22px;align-items:start;padding:20px 0;background:#fff;border-top:1px solid #000;position:relative}
 .grip{height:100%;min-height:92px;cursor:grab;touch-action:none;background:var(--c);display:grid;place-items:center;user-select:none;-webkit-user-select:none}

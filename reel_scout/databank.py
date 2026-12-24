@@ -22,7 +22,15 @@ _ASSETS = {"": ("index.html", "text/html; charset=utf-8"),
 
 # yt-dlp's placeholder for an Instagram post without a caption title.
 _PLACEHOLDER = re.compile(r"^(Video|Reel|Photo|Post) by \S+$")
-_LEAD_IN = re.compile(r"^((這|一)(段|支|部|則)影片|(This|The) (video|clip|reel)\s+)")
+# "This video shows X" as a title should read "X". Without the opening verb the
+# rest stands on its own; when the verb is not one we know, keep the sentence.
+_LEAD_IN = re.compile(
+    r"^(?:(?:這|一)(?:段|支|部|則)(?:影片|短片)(?:主要)?"
+    r"(?:(?:講述|展示|介紹|探討|討論|描述|分享|說明|呈現|提供|記錄|分析|解釋|示範|強調)了?"
+    r"(?![的者性和與並及、，]))"
+    r"|(?:This|The) (?:video|clip|reel) (?:provides|discusses|demonstrates|features|"
+    r"showcases|explores|illustrates|explains|introduces|details|shows|presents|"
+    r"highlights|describes|covers|compares|captures)\s+)(?=.)")
 
 
 def asset(name: str) -> Optional[Tuple[bytes, str]]:
@@ -41,7 +49,8 @@ def _display_title(title: Optional[str], summary: Optional[str]) -> Tuple[str, b
         return title, False
     if summary:
         first = re.split(r"(?<=[。！？])|(?<=[.!?])\s", summary.strip(), maxsplit=1)[0]
-        return _LEAD_IN.sub("", first) or first, True
+        bare = _LEAD_IN.sub("", first)
+        return bare[:1].upper() + bare[1:], True
     return title or "(untitled)", False
 
 
@@ -112,14 +121,14 @@ def _anatomy(view: Dict[str, Any], shots: List[Dict[str, Any]]) -> Dict[str, Any
         return _zh_for(view, kind, "", text or "") or (text or "")
 
     hook, style = view.get("hook") or {}, view.get("style") or {}
-    facts = [("段落怎麼安排", word(view.get("content_structure") or "")),
-             ("內容", word(view.get("content_type") or "")),
+    facts = [("段落結構", word(view.get("content_structure") or "")),
+             ("內容類型", word(view.get("content_type") or "")),
              ("形式", word(style.get("format") or "")),
              ("節奏", word(style.get("pacing") or "")),
-             ("怎麼開場", word(hook.get("opening_type") or "")),
-             ("開場那一句", told("opening_text", hook.get("opening_text"))),
-             ("要觀眾做什麼", word(hook.get("cta_type") or "")),
-             ("用什麼說法", told("cta_text", hook.get("cta_text")))]
+             ("開場方式", word(hook.get("opening_type") or "")),
+             ("開場文字", told("opening_text", hook.get("opening_text"))),
+             ("行動呼籲", word(hook.get("cta_type") or "")),
+             ("呼籲文字", told("cta_text", hook.get("cta_text")))]
 
     grammar = view.get("shot_grammar") or {}
     read = {r["idx"]: r for r in grammar.get("rows") or []}
