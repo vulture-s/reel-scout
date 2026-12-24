@@ -134,7 +134,8 @@ def call(conn):
 
 
 def test_page_and_font_are_served_and_nothing_else_is(call):
-    for path in ("/scout", "/scout/app.js", "/scout/app.css", "/font/cubic-11.woff2",
+    for path in ("/scout", "/scout/app.js", "/scout/app.css", "/scout/tv-red.webp",
+                 "/scout/tv-orange.webp", "/scout/tv-trinitron.webp",
                  "/font/chiron-hei.woff2", "/font/tinos.woff2", "/font/tinos-b.woff2"):
         assert call("GET", path)[0] == 200
     assert call("GET", "/scout/../databank.py")[0] == 404

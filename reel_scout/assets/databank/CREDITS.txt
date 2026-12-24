@@ -1,0 +1,13 @@
+Photographs of television sets, from Wikimedia Commons.
+Each was cut out from its background, the screen area made transparent, and
+resized. The modified pictures stay under CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/), not this project's MIT licence.
+
+tv-red.webp        S.J. de Waard
+  https://commons.wikimedia.org/wiki/File:Ontzameling_collectie_van_Museum_De_Voorde_te_Zoetermeer_(035).jpg
+tv-orange.webp     S.J. de Waard
+  https://commons.wikimedia.org/wiki/File:Ontzameling_collectie_van_Museum_De_Voorde_te_Zoetermeer_(036).jpg
+tv-trinitron.webp  Solomon203
+  https://commons.wikimedia.org/wiki/File:Sony_KV-14GR2_and_Sharp_14G-SF1_20240707.jpg
+
+The product names shown belong to their owners; no affiliation is implied.

@@ -9,7 +9,9 @@
   summaries, what was said and what the frames show; a clip opens as a grid of
   its shots, and any of them can be put on a board -- an ordered, timed list of
   what you are going to shoot, exportable as text or JSON. Boards live in two
-  new tables (schema v26). Bundles the Cubic 11 pixel face (OFL).
+  new tables (schema v26). Bundles Chiron Hei (subset) and Tinos, both OFL,
+  and three photographs of television sets (CC BY-SA 4.0, see
+  `assets/databank/CREDITS.txt`).
 
 ### Fixed
 

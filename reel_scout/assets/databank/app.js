@@ -6,6 +6,8 @@ const kf = id => id == null ? '' : `<img src="/keyframe/${encodeURIComponent(id)
 const sec = n => { n = +n || 0; return n < 60 ? `${Math.round(n * 10) / 10} 秒` : `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`; };
 const INKS = ['#4aa3e0', '#ee8a45', '#cfe8b6', '#8fbbd6'];
 const ink = id => INKS[[...String(id)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % INKS.length];
+// The set the selected clip plays on: picture, wall colour, and where its screen is (% of the picture).
+const TVS = [['red', '#8fbbd6', '900/674', '7.2 15 63.7 67'], ['orange', '#cfe8b6', '900/749', '7.4 19 77.9 67.6'], ['trinitron', '#f6efe4', '900/845', '10.5 10.8 78.7 62.5']];
 const by = c => [SRC[c.platform] || c.platform, c.uploader, sec(c.duration_sec)].filter(Boolean).map(e).join('，');
 const SRC = {instagram: 'Instagram', youtube: 'YouTube', threads: 'Threads', tiktok: 'TikTok', local: '本機檔'};
 const store = {get: k => { try { return localStorage.getItem(k); } catch (_) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} }};
@@ -34,7 +36,7 @@ function filter() {
 }
 function paintList() {
   $('.n').textContent = `${view.length} 筆`;
-  $('.list').innerHTML = view.length ? view.map((c, i) => `<div class="r" role="option" id="r${i}" aria-selected="${i == sel}" data-i="${i}"><span class="no">${String(c.no).padStart(4, '0')}</span><span class="t">${e(c.title)}</span><span class="u">${e(c.uploader)}</span><span class="s">${sec(c.duration_sec)}</span></div>`).join('')
+  $('.list').innerHTML = view.length ? view.map((c, i) => `<div class="r" role="option" id="r${i}" aria-selected="${i == sel}" data-i="${i}" style="--c:${ink(c.id)}"><span class="lb"><span class="no">${c.no}</span><span class="t">${e(c.title)}</span><i></i><span class="s">${sec(c.duration_sec)}</span></span></div>`).join('')
     : `<p class="empty">沒有符合的片。少打幾個字，或把上面的條件切回「全部」。</p>`;
   $('.list').scrollTop = 0; paintWall(); pick(0);
 }
@@ -50,18 +52,20 @@ function pick(i, scroll) {
   r ? $('.list').setAttribute('aria-activedescendant', 'r' + i) : $('.list').removeAttribute('aria-activedescendant');
   if (scroll) r?.scrollIntoView({block: 'nearest'});
   clearTimeout(playT);
-  if (!c) { $('.scr').innerHTML = ''; return; }
-  $('.hero').style.setProperty('--c', ink(c.id));
-  $('.scr').innerHTML = `<div class="v">${kf(c.keyframe_id)}</div><div><h2>${e(c.title)}</h2><p>${why(c) ? e(why(c)) + '<br>' : ''}${by(c)}</p><a class="pill" href="#/v/${encodeURIComponent(c.id)}">打開這支</a></div>`;
+  if (!c) { $('.scr').innerHTML = $('.tv .v').innerHTML = ''; return; }
+  $('.tv .v').innerHTML = kf(c.keyframe_id);
+  $('.scr').innerHTML = `<h2>${e(c.title)}</h2><p>${why(c) ? e(why(c)) + '<br>' : ''}${by(c)}</p><a class="pill" href="#/v/${encodeURIComponent(c.id)}">打開這支</a>`;
   // Wait until the selection settles: holding an arrow key must not open a stream per row.
-  if (!still && innerWidth > 820) playT = setTimeout(() => { const v = $('.scr .v'); if (v) v.innerHTML = `<video src="/api/stream/${encodeURIComponent(c.id)}" ${c.keyframe_id == null ? '' : `poster="/keyframe/${c.keyframe_id}"`} muted loop autoplay playsinline></video>`; }, 350);
+  if (!still && innerWidth > 820) playT = setTimeout(() => { const v = $('.tv .v'); if (v) v.innerHTML = `<video src="/api/stream/${encodeURIComponent(c.id)}" ${c.keyframe_id == null ? '' : `poster="/keyframe/${c.keyframe_id}"`} muted loop autoplay playsinline></video>`; }, 350);
 }
 function home() {
   const groups = [...new Set(clips.map(c => c.group_name).filter(Boolean))].sort();
-  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><aside class="scr"></aside></div>
+  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><div class="set"><button class="tv" id="tv" aria-label="換一台電視" title="換一台電視"><span class="v"></span><img alt=""></button><aside class="scr"></aside></div></div>
 <div class="db"><p class="dh"><span class="n" role="status"></span><span class="kb">↑↓ 選　Enter 打開</span></p><div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div></section>
 <div class="kinds" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${groups.length ? `<select id="grp" aria-label="分組"><option value="">所有分組</option>${groups.map(g => `<option ${g == F.group ? 'selected' : ''}>${e(g)}</option>`).join('')}</select>` : ''}</div>
 <section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>`;
+  const setTv = n => { const [k, wall, ar, box] = TVS[n], [l, t, w, h] = box.split(' ').map(x => x + '%'), b = $('#tv'); $('.hero').style.setProperty('--c', wall); b.style.aspectRatio = ar; b.lastChild.src = `/scout/tv-${k}.webp`; Object.assign(b.firstChild.style, {left: l, top: t, width: w, height: h}); };
+  let tv = +store.get('scout-tv') || 0; if (!TVS[tv]) tv = 0; setTv(tv); $('#tv').onclick = () => { tv = (tv + 1) % TVS.length; store.set('scout-tv', tv); setTv(tv); };
   const open = () => { if (view[sel]) location.hash = '#/v/' + encodeURIComponent(view[sel].id); }, step = d => view.length && pick(Math.max(0, Math.min(view.length - 1, sel + d)), true);
   let t; const search = async v => { F.q = v; await lookup(); if (F.q != v || !$('.list')) return; filter(); paintList(); };
   $('#q').oninput = x => { clearTimeout(t); t = setTimeout(() => search(x.target.value), 160); };

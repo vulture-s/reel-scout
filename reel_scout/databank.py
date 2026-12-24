@@ -15,7 +15,10 @@ from . import db
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "databank")
 _ASSETS = {"": ("index.html", "text/html; charset=utf-8"),
            "app.css": ("app.css", "text/css; charset=utf-8"),
-           "app.js": ("app.js", "text/javascript; charset=utf-8")}
+           "app.js": ("app.js", "text/javascript; charset=utf-8"),
+           "tv-red.webp": ("tv-red.webp", "image/webp"),
+           "tv-orange.webp": ("tv-orange.webp", "image/webp"),
+           "tv-trinitron.webp": ("tv-trinitron.webp", "image/webp")}
 
 # yt-dlp's placeholder for an Instagram post without a caption title.
 _PLACEHOLDER = re.compile(r"^(Video|Reel|Photo|Post) by \S+$")
