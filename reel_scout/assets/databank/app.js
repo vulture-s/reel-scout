@@ -202,23 +202,105 @@ async function listPage(kind, key, my) {
 }
 
 /* ---- clip ---- */
+const PAINT = {close: '#ee8a45', mcu: '#cfe8b6', mid: '#8fbbd6', wide: '#4aa3e0', none: '#ddd8cc'};
+// Known before the page is drawn, so late pictures do not push the sections around.
+const shape = id => id == null ? 0 : new Promise(ok => { const i = new Image(); i.onload = () => ok(i.naturalWidth / i.naturalHeight); i.onerror = () => ok(0); setTimeout(ok, 600, 0); i.src = '/keyframe/' + encodeURIComponent(id); });
+const spoke = c => c.segments.length || c.speech;
+function jumps(c, rel) {
+  const to = [[c.how.shots.length || c.has_video, 'tl', '整支的節奏'], [c.cells.length, 'beats', '一格一格看'], [rel.length, 'rel', '接著看'], [c.how.facts.length || c.how.score, 'made', '怎麼做的'], [spoke(c), 'segs', '他說了什麼'], [c.post, 'post', '原本的貼文']].filter(x => x[0]);
+  return to.length > 1 ? `<nav class="kinds jump" aria-label="這一頁">${to.map(x => `<button data-to="p-${x[1]}">${x[2]}</button>`).join('')}</nav>` : '';
+}
+// The whole clip on one line: cuts coloured by framing, the sound under it, marks, and a stretch you can take out.
+function share(list, key, names) { // by screen time, so a run of flash cuts does not outweigh one long shot
+  const sum = {}; let all = 0; list.forEach(s => { const k = s[key]; if (!k) return; const d = Math.max(0, s.end - s.start); sum[k] = (sum[k] || 0) + d; all += d; });
+  return all ? Object.entries(sum).sort((a, b) => b[1] - a[1]).map(([k, d]) => [k, names ? names[k] : k, Math.round(100 * d / all)]) : [];
+}
+function rhythm(c) {
+  const S = c.how.shots, D = c.duration_sec || 1, fams = c.how.families, sized = S.some(s => fams[s.family]), [ok, all] = c.how.sized; if (!S.length && !c.has_video) return '';
+  const fam = sized ? share(S.map(s => ({...s, family: fams[s.family] ? s.family : 'none'})), 'family', {...fams, none: '看不出來'}) : [], mov = share(S, 'move');
+  return `<section class="tl" id="p-tl"><h2>整支的節奏</h2><p class="lead">${S.length ? `${S.length} 個鏡頭，平均一個 ${sec(D / S.length)}。` : ''}${c.has_video ? '點一下跳到那裡，在聲音上拖一段可以圈起來。' : ''}</p>
+<div class="tr0" id="tr0">${S.length ? `<div class="cuts">${S.map((s, i) => `<i data-s="${s.start}" style="left:${100 * s.start / D}%;width:${100 * (s.end - s.start) / D}%;background:${sized ? PAINT[s.family] || PAINT.none : INKS[i % 2 ? 2 : 3]}" title="${e([`${sec(s.start)}起，${sec(s.end - s.start)}`, s.size, s.move].filter(Boolean).join('，'))}"></i>`).join('')}</div>` : ''}
+${c.has_video ? '<div class="snd" id="snd"><svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"></svg><b id="cut"></b></div>' : ''}${c.how.marks.map(m => `<u style="left:${100 * m.t / D}%" title="${e(m.label)}"></u>`).join('')}<s id="hd"></s></div>
+<p class="ax"><span>0:00</span><span>${sec(D)}</span></p>
+${fam.length ? `<p class="key">${fam.map(([k, n, p]) => `<span><i style="background:${PAINT[k]}"></i>${e(n)} ${p}%</span>`).join('')}</p>${ok * 2 < all ? `<p class="fine">${all} 張截圖裡只有 ${ok} 張看得出景別，比例當參考就好。</p>` : ''}` : S.length ? '<p class="fine">這支還沒標景別，顏色只用來分開鏡頭。</p>' : ''}
+${mov.length ? `<p class="key"><span>鏡頭怎麼動</span>${mov.map(([, n, p]) => `<span>${e(n)} ${p}%</span>`).join('')}</p>` : ''}
+${c.has_video ? `<div class="ps io"><button class="pill" data-io="a">從現在開始</button><button class="pill" data-io="b">到現在為止</button><span id="ioT">還沒圈</span><button class="pill" data-io="x" hidden>不圈了</button>${c.segments.length ? '<button class="pill" data-io="srt">下載字幕檔</button>' : ''}</div>` : ''}
+${c.how.marks.length ? `<ol class="mks">${c.how.marks.map(m => `<li><button data-s="${m.t}" class="cr">${sec(m.t)}</button><span data-s="${m.t}"><b>${e(m.label)}</b>${m.note ? ' ' + e(m.note) : ''}</span></li>`).join('')}</ol>` : ''}</section>`;
+}
+const clock = (t, dot) => { const ms = Math.round(Math.max(0, t) * 1000), p = (n, w) => String(n).padStart(w, '0'); return `${p(Math.floor(ms / 36e5), 2)}:${p(Math.floor(ms / 6e4) % 60, 2)}:${p(Math.floor(ms / 1000) % 60, 2)}${dot}${p(ms % 1000, 3)}`; };
+function wireRhythm(c, my) {
+  $$('[data-to]').forEach(b => b.onclick = () => $('#' + b.dataset.to).scrollIntoView());
+  const v = $('#v'), snd = $('#snd'), D = c.duration_sec || 1; let a = null, b = null; if (!v) return;
+  const io = () => { const on = a != null || b != null, lo = a ?? 0, hi = b ?? D; if (!snd) return; $('#cut').style.cssText = on ? `left:${100 * lo / D}%;width:${100 * (hi - lo) / D}%` : 'display:none'; $('#ioT').textContent = on ? `${sec(lo)} 到 ${sec(hi)}` : '還沒圈'; $('[data-io=x]').hidden = !on; const s = $('[data-io=srt]'); if (s) s.textContent = on ? '下載這一段的字幕檔' : '下載字幕檔'; };
+  $$('[data-io]').forEach(x => x.onclick = () => {
+    const k = x.dataset.io, t = v.currentTime;
+    if (k == 'a') { a = t; if (b != null && b <= a) b = null; } else if (k == 'b') { b = t; if (a != null && a >= b) a = null; } else if (k == 'x') a = b = null;
+    else {
+      const lo = a ?? 0, hi = b ?? Infinity, L = c.segments.filter(s => s.end > lo && s.start < hi); if (!L.length) { say('這一段沒有人說話'); return; }
+      const l = document.createElement('a'); l.href = URL.createObjectURL(new Blob([L.map((s, i) => `${i + 1}\n${clock(Math.max(s.start, lo) - lo, ',')} --> ${clock(Math.min(s.end, hi) - lo, ',')}\n${s.zh || s.text}\n`).join('\n')], {type: 'text/plain'})); l.download = `${c.id}.srt`; l.click(); setTimeout(() => URL.revokeObjectURL(l.href), 1000);
+    }
+    io();
+  });
+  io();
+  fetch(`/api/waveform/${encodeURIComponent(c.id)}?bins=200`).then(r => r.json()).then(d => { if (my == token) $('#snd svg').innerHTML = d.peaks.map((p, i) => { const h = Math.max(1, p * 56); return `<rect x="${i + .15}" y="${(60 - h) / 2}" width=".7" height="${h}"/>`; }).join(''); }).catch(() => {});
+  snd.onpointerdown = ev => {
+    if (ev.button) return; const R = snd.getBoundingClientRect(), at = x => Math.max(0, Math.min(1, (x - R.left) / R.width)) * D, t0 = at(ev.clientX); let far = false; snd.setPointerCapture(ev.pointerId);
+    snd.onpointermove = m => { if (!far && Math.abs(m.clientX - ev.clientX) < 5) return; far = true; const t = at(m.clientX); a = Math.min(t0, t); b = Math.max(t0, t); io(); };
+    snd.onpointerup = snd.onpointercancel = up => { snd.onpointermove = snd.onpointerup = snd.onpointercancel = null; if (up.type == 'pointerup') { v.currentTime = far ? a : t0; if (!far) v.play().catch(() => {}); } };
+  };
+  const spans = $$('.segs li'), beats = $$('.bt'), last = (L, f, t) => { let k = -1; L.forEach((x, i) => { if (f(x) <= t + .01) k = i; }); return k; };
+  v.ontimeupdate = () => {
+    const t = v.currentTime, s = c.segments.findIndex(x => t >= x.start && t < x.end), k = last(c.cells, x => x.start_sec, t); $('#hd').style.left = 100 * Math.min(1, t / D) + '%';
+    spans.forEach((x, i) => x.classList.toggle('on', i == s)); beats.forEach((x, i) => x.classList.toggle('on', i == k));
+  };
+  // Speech as captions, in the player's own caption menu.
+  const vtt = f => 'WEBVTT\n\n' + c.segments.map(s => `${clock(s.start, '.')} --> ${clock(Math.max(s.end, s.start + .001), '.')}\n${f(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}\n`).join('\n');
+  const track = (label, lang, f) => { const t = document.createElement('track'); t.kind = 'subtitles'; t.label = label; t.srclang = lang; t.src = URL.createObjectURL(new Blob([vtt(f)], {type: 'text/vtt'})); v.append(t); };
+  if (c.segments.length) { if (c.segments.some(s => s.zh)) track('中文', 'zh-Hant', s => s.zh || s.text); track('原文', 'und', s => s.text); }
+}
+function made(c) {
+  const H = c.how, S = H.score; if (!H.facts.length && !S) return '';
+  return `<section class="made" id="p-made"><h2>怎麼做的</h2><div class="mg">${H.facts.length ? `<dl>${H.facts.map(([k, v]) => `<div><dt>${e(k)}</dt><dd>${e(v)}</dd></div>`).join('')}</dl>` : ''}
+${S ? `<div class="sc"><p class="big"><b id="ov">${(+S.overall || 0).toFixed(1)}</b><span>模型打的分數，滿分 10，當參考就好。</span></p>${S.dims.map(d => `<p class="mt1"><span>${e(d.label)}</span><i><b style="width:${Math.max(0, Math.min(100, d.value * 10))}%"></b></i><span>${(+d.value).toFixed(1)}</span></p>`).join('')}${S.reasoning ? `<p class="rs">${e(S.reasoning)}</p>` : ''}
+<details><summary>換成我在意的比重</summary>${S.dims.map(d => `<label class="mt1"><span>${e(d.label)}</span><input type="range" min="0" max="100" value="${Math.round(d.weight * 100)}" data-w="${d.key}"><span></span></label>`).join('')}<button class="pill" id="wr">改回原本的比重</button></details></div>` : ''}</div></section>`;
+}
+function wireMade(c) {
+  const S = c.how.score, W = $$('[data-w]'); if (!S) return;
+  const go = () => { const sum = W.reduce((n, x) => n + +x.value, 0), same = W.every((x, i) => +x.value == Math.round(S.dims[i].weight * 100)); W.forEach(x => x.nextElementSibling.textContent = sum ? Math.round(100 * x.value / sum) + '%' : '0%'); $('#ov').textContent = same && S.overall != null ? (+S.overall).toFixed(1) : sum ? W.reduce((n, x, i) => n + S.dims[i].value * x.value / sum, 0).toFixed(1) : '—'; };
+  W.forEach(x => x.oninput = go); $('#wr').onclick = () => { W.forEach((x, i) => x.value = Math.round(S.dims[i].weight * 100)); go(); }; go();
+}
+function posted(c) {
+  const p = c.post; if (!p) return ''; const br = t => e(t).replace(/\n/g, '<br>');
+  const state = m => m.clip_id == c.id ? '就是這一支' : m.clip_id ? `<a href="#/v/${encodeURIComponent(m.clip_id)}">打開這支</a>` : m.request == 'pending' ? '已排進分析' : `${m.request == 'failed' ? `上次沒成功${m.error ? '：' + e(m.error) : ''}<br>` : ''}<button class="pill" data-rq="${m.idx}">也分析這支</button>`;
+  return `<section class="post" id="p-post"><h2>原本的貼文</h2>${p.caption ? `<p class="cap">${br(p.caption)}</p>` : ''}${p.thread.map(t => `<p class="cap">${br(t)}</p>`).join('')}
+${p.counts.length ? `<p class="cr">${p.counts.map(([n, k]) => `${n} ${(+k).toLocaleString()}`).join('，')}${p.fetched_at ? `（${e(String(p.fetched_at).slice(0, 10))} 抓的）` : ''}</p>` : ''}
+${p.media.length ? `<div class="pmg">${p.media.map(m => `<div>${m.image_id != null ? `<img src="/api/post-media/${encodeURIComponent(m.image_id)}" alt="" loading="lazy">` : ''}<p>${m.kind == 'image' ? '照片' : `影片，${state(m)}`}</p></div>`).join('')}</div>` : ''}</section>`;
+}
+function wirePosted(c) {
+  $$('[data-rq]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api(`/api/request-analysis/${encodeURIComponent(c.post.id)}/${b.dataset.rq}`, {}); b.replaceWith('已排進分析'); } catch (x) { b.disabled = false; say('沒有成功：' + x.message, true); } });
+}
 async function clipPage(id, my) {
   M.innerHTML = '<p class="empty px">讀取中</p>';
   let c; try { c = (await api('/api/clips/' + encodeURIComponent(id))).clip; } catch (x) { if (my == token) M.innerHTML = `<p class="empty">找不到這支片。<a href="#/">回片庫</a></p>`; return; }
+  const ar = await shape(c.cells[0]?.keyframe_id);
   if (my != token) return;
   const has = k => board && board.slots.some(s => s.video_id == c.id && Math.abs(s.t_sec - k.t_sec) < .01);
   const web = /^https?:/i.test(c.url), at = seq.findIndex(x => x.id == c.id), row = clips.find(x => x.id == c.id), rel = row ? related(row) : [], top = row ? [...row.words].sort((a, b) => row.key.has(b) - row.key.has(a) || IDF.get(b) - IDF.get(a)).slice(0, 10) : [], side = (x, t) => x ? `<a data-side href="#/v/${encodeURIComponent(x.id)}" style="--c:${ink(x.id)}">${t}<b>${e(x.title)}</b></a>` : '<span></span>';
   const seen = new Set(), said = new Set(), maker = row && clips.filter(x => x.uploader && x.uploader == c.uploader).length > 1;
   const info = [SRC[c.platform] || c.platform, c.uploader].filter(Boolean).map(e); if (maker) info[1] = `<a href="#/by/${encodeURIComponent(c.uploader)}">${info[1]}</a>`; info.push(sec(c.duration_sec));
-  M.innerHTML = walked(c.title) + `<section class="head" style="--c:${ink(c.id)}"><div><h1 class="${c.title.length > 22 ? 'long' : ''}">${e(c.title)}</h1><p class="q">${linked(c.summary, new Set())}</p><p class="info">${info.join('，')}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}<br>${web ? `<a href="${e(c.url)}" target="_blank" rel="noopener noreferrer">看原本的影片</a>　` : ''}<a href="/inspect/${encodeURIComponent(c.id)}">完整分析</a></p>
+  M.innerHTML = walked(c.title) + `<section class="head${ar > 1 ? ' wide' : ''}" style="--c:${ink(c.id)}"><div><h1 class="${c.title.length > 22 ? 'long' : ''}">${e(c.title)}</h1><p class="q">${linked(c.summary, new Set())}</p><p class="info">${info.join('，')}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}${web ? `<br><a href="${e(c.url)}" target="_blank" rel="noopener noreferrer">看原本的影片</a>` : ''}</p>
 ${top.length ? `<p class="tw"><span>順著看</span>${top.map(w => `<a href="${wordHref(w)}">${e(w)}</a>`).join('')}</p>` : ''}
 ${row ? `<button class="pill" id="star" aria-pressed="${!!row.starred}">${row.starred ? '★ 已加星號' : '★ 加星號'}</button>` : ''}
 <div class="note"><label for="nt">我為什麼留這支</label><textarea id="nt" maxlength="500" placeholder="這支要拿來做什麼？">${e(c.note)}</textarea></div>${row ? '<div class="onsh"></div>' : ''}</div>
 ${c.has_video ? `<video class="vid" id="v" src="/api/stream/${encodeURIComponent(c.id)}" ${c.cells[0] ? `poster="/keyframe/${c.cells[0].keyframe_id}"` : ''} controls playsinline preload="metadata"></video>` : `<div>${kf(c.cells[0]?.keyframe_id)}<p class="info">影片檔不在這台電腦上，只剩截圖。</p></div>`}</section>
-<section class="beats"><h2>一格一格看</h2><div class="bg">${c.cells.map((k, i) => `<div class="bt"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="cr">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}</p><p class="d" title="${e(k.description)}">${linked(k.description, seen)}</p><button class="pill" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
-${rel.length ? `<section class="rel"><h2>接著看</h2><div class="rg">${rel.map(x => card(x.c, x.why)).join('')}</div></section>` : ''}
-${c.segments.length ? `<section class="segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}" class="cr" aria-label="從 ${sec(s.start)} 播放">${sec(s.start)}</button><span data-s="${s.start}">${linked(s.text, said)}</span></li>`).join('')}</ol></section>` : ''}
+${jumps(c, rel)}${rhythm(c)}
+<section class="beats" id="p-beats"><h2>一格一格看</h2><div class="bg" style="--ar:${ar || 'auto'}">${c.cells.map((k, i) => `<div class="bt"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="cr">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}${k.look.length ? '<br>' + k.look.map(e).join('，') : ''}</p><p class="d" title="${e(k.description)}">${linked(k.description, seen)}</p><button class="pill" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
+${rel.length ? `<section class="rel" id="p-rel"><h2>接著看</h2><div class="rg">${rel.map(x => card(x.c, x.why)).join('')}</div></section>` : ''}
+${made(c)}
+${c.segments.length ? `<section class="segs" id="p-segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}" class="cr" aria-label="從 ${sec(s.start)} 播放">${sec(s.start)}</button><span data-s="${s.start}" ${s.zh ? `title="${e(s.text)}"` : ''}>${linked(s.zh || s.text, said)}</span></li>`).join('')}</ol></section>` : `<section class="segs" id="p-segs"><h2>他說了什麼</h2><p class="lead">${c.speech ? linked(c.speech, said) : '這支沒有逐字稿，可能只有音樂。'}</p></section>`}
+${posted(c)}
 <nav class="pn" aria-label="前後兩支">${at < 0 ? '' : side(seq[at - 1], '上一支') + side(seq[at + 1], '下一支')}</nav>`;
+  wireRhythm(c, my); wireMade(c); wirePosted(c);
   $$('[data-side]').forEach(a => a.onclick = () => swap = true);
   $$('[data-s]').forEach(b => b.onclick = ev => { if (ev.target.closest('a')) return; const v = $('#v'); if (!v) return; v.currentTime = +b.dataset.s; v.play().catch(() => {}); v.scrollIntoView({block: 'nearest'}); });
   const panel = () => {

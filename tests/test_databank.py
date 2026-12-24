@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from reel_scout import annotate, boards, config, databank, db, shelves
+from reel_scout import annotate, boards, config, databank, db, marks, shelves
 from reel_scout.inspector import make_inspect_server
 
 
@@ -219,3 +219,24 @@ def test_mcp_group_filter_sees_every_shelf(conn):
 def test_a_clip_on_a_board_is_marked_used(conn):
     _new(conn, _slot("v1"))
     assert {c["id"]: c["used"] for c in databank.list_clips(conn)} == {"v1": 1, "v2": 0}
+
+def test_clip_page_carries_everything_the_old_inspector_showed(conn, call):
+    segs = [{"start": 0.0, "end": 2.0, "text": "<b>hello</b> there"},
+            {"start": 2.0, "end": 4.0, "text": "a < b"}]
+    conn.execute("UPDATE transcripts SET segments_json = ? WHERE video_id = 'v2'", (json.dumps(segs),))
+    conn.execute("INSERT INTO shots (video_id, idx, start_sec, end_sec) VALUES ('v1', 0, 0, 5)")
+    conn.execute("UPDATE analyses SET full_json = ? WHERE video_id = 'v1'",
+                 (json.dumps({"hook": {"opening_type": "visual"}}),))
+    marks.add(conn, "v1", 1.5, "cut here", "why")
+    conn.commit()
+    clip = json.loads(call("GET", "/api/clips/v2")[1])["clip"]
+    # Styling goes, a real less-than stays.
+    assert [(s["text"], s["end"]) for s in clip["segments"]] == [("hello there", 2.0), ("a < b", 4.0)]
+    how = json.loads(call("GET", "/api/clips/v1")[1])["clip"]["how"]
+    assert [(s["start"], s["end"], s["family"], s["size"]) for s in how["shots"]] == [(0, 5, "none", "")]
+    assert [(m["t"], m["label"], m["note"]) for m in how["marks"]] == [(1.5, "cut here", "why")]
+    assert ["怎麼開場", "畫面"] in how["facts"]
+    assert how["score"] is None and clip["post"] is None
+    # The old page still works and points here.
+    page = call("GET", "/inspect/v2")[1].decode()
+    assert "/scout#/v/v2" in page and "&lt;b&gt;" not in page

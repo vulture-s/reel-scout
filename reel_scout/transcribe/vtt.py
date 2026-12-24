@@ -22,6 +22,11 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _ORIG_SUFFIX_RE = re.compile(r"-orig$", re.IGNORECASE)
 
 
+# Styling a caption author typed into the text itself. YouTube serves it escaped
+# (``&lt;b&gt;``), so it only becomes visible after unescaping.
+STYLE_RE = re.compile(r"</?(?:b|i|u|font)(?:\s[^<>]*)?>", re.IGNORECASE)
+
+
 def _parse_ts(value: str) -> float:
     """Parse an HH:MM:SS.mmm or MM:SS.mmm WebVTT timestamp into seconds."""
     value = value.replace(",", ".")
@@ -47,7 +52,7 @@ def _clean_text(line: str) -> str:
     ``<c>`` and the tag stripper would then delete it *and* believe it had found
     markup, silently eating text the caption author had deliberately escaped.
     """
-    return html.unescape(_TAG_RE.sub("", line)).strip()
+    return STYLE_RE.sub("", html.unescape(_TAG_RE.sub("", line))).strip()
 
 
 def _lang_from_path(path: str) -> str:

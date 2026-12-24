@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import (annotate, boards, config, databank, db, i18n, label_shots,
                marks as marks_mod, shelves, theme)
+from .transcribe.vtt import STYLE_RE
 from .viewer import build_video_view
 from .utils import paths as media_paths
 
@@ -177,6 +178,12 @@ def _zh_for(view: Dict[str, Any], kind: str, ref: str, text: str) -> str:
     return hit[1]
 
 
+def _plain(text: Optional[str]) -> str:
+    """Stored text without caption styling. Transcripts saved before the parser
+    dropped `<b>` still carry it, and so do translations made from them."""
+    return STYLE_RE.sub("", text or "").strip()
+
+
 def _bi(view: Dict[str, Any], kind: str, ref: str, text: str) -> str:
     """Model text in both languages: the original for EN, the translation for ZH.
 
@@ -188,8 +195,8 @@ def _bi(view: Dict[str, Any], kind: str, ref: str, text: str) -> str:
     # (summary: full_json here, the column there). Only pair a translation
     # with the exact text it was made from.
     if not hit or (hit[0] or "").strip() != (text or "").strip():
-        return _e(text)
-    zh = hit[1]
+        return _e(_plain(text))
+    text, zh = _plain(text), _plain(hit[1])
     return ('<span class="bi-en">%s</span><span class="bi-zh" title="%s">%s</span>'
             % (_e(text), _e(text), _e(zh)))
 
@@ -240,13 +247,13 @@ def transcript_tracks(view: Dict[str, Any]) -> Dict[str, Any]:
     tr = view.get("tr") or {}
     orig, zh, any_zh = [], [], False
     for s in segs:
-        orig.append((s["start"], s["end"], s["text"]))
+        orig.append((s["start"], s["end"], _plain(s["text"])))
         hit = tr.get(("transcript_segment", s.get("ref", "")))
         if hit and (hit[0] or "").strip() == (s["text"] or "").strip() and (hit[1] or "").strip():
-            zh.append((s["start"], s["end"], hit[1]))
+            zh.append((s["start"], s["end"], _plain(hit[1])))
             any_zh = True
         else:
-            zh.append((s["start"], s["end"], s["text"]))
+            zh.append((s["start"], s["end"], _plain(s["text"])))
     tracks = {"lang": view.get("language") or "und", "orig": _vtt(orig)}
     if any_zh:
         tracks["zh"] = _vtt(zh)
@@ -753,6 +760,9 @@ def render_inspector(view: Dict[str, Any], base: str = "",
     # single-reel export has none, and `inspect <id>` pins "/" to this very page.
     back = ('<a class="back" href="%s" data-i18n="allReels">&larr; all reels</a>' % _e(back_href)) \
         if back_href else ""
+    if back_href and live:
+        back += (' <a class="back" href="/scout#/v/%s" data-i18n="openInScout">'
+                 'open in the new library &rarr;</a>' % _e(vid))
 
     meta_bits = [_e(view["platform"])]
     if view.get("uploader"):
@@ -1345,6 +1355,7 @@ a{color:inherit}
 .lang .langbtn.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .back{display:inline-block;margin-bottom:12px;font-family:var(--mono);font-size:11px;
   letter-spacing:.16em;text-transform:uppercase;color:var(--quiet);text-decoration:none}
+.back+.back{margin-left:22px}
 .back:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .top h1{margin:.35rem 0 .3rem;font-family:var(--display);font-weight:400;
   font-size:clamp(24px,3vw,34px);letter-spacing:-.02em;line-height:1.1}

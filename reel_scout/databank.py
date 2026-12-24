@@ -1,4 +1,4 @@
-"""The databank surface (``/scout``): find a clip, take a frame, build a board.
+"""The databank surface (``/scout``): find a clip, take it apart, build a board.
 
 One static page plus the read API it needs. Annotations keep going through
 ``annotate`` and boards through ``boards``; this module only reads.
@@ -95,8 +95,78 @@ def find_words(conn: db.sqlite3.Connection, words: List[str]) -> Dict[str, Dict[
     return out
 
 
+def _anatomy(view: Dict[str, Any], shots: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """How the clip is put together, in the words the page shows.
+
+    Same rows as ``/inspect``; only the wording is settled here, because this
+    page has one language.
+    """
+    from . import config, i18n
+    from .inspector import _SCORE_DIMS, _family, _zh_for
+    zh = i18n.STRINGS["zh"]
+
+    def word(value: Any) -> str:
+        return zh.get(i18n.value_key(value) or "", str(value))
+
+    def told(kind: str, text: Any) -> str:
+        return _zh_for(view, kind, "", text or "") or (text or "")
+
+    hook, style = view.get("hook") or {}, view.get("style") or {}
+    facts = [("怎麼排", word(view.get("content_structure") or "")),
+             ("內容", word(view.get("content_type") or "")),
+             ("形式", word(style.get("format") or "")),
+             ("節奏", word(style.get("pacing") or "")),
+             ("怎麼開場", word(hook.get("opening_type") or "")),
+             ("開場那一句", told("opening_text", hook.get("opening_text"))),
+             ("要觀眾做什麼", word(hook.get("cta_type") or "")),
+             ("他怎麼說", told("cta_text", hook.get("cta_text")))]
+
+    grammar = view.get("shot_grammar") or {}
+    read = {r["idx"]: r for r in grammar.get("rows") or []}
+    out = []
+    for s in shots:
+        r = read.get(s["idx"]) or {}
+        size, move = r.get("size"), r.get("movement")
+        out.append({"start": s["start_sec"], "end": s["end_sec"], "family": _family(size),
+                    "size": word(size) if size and size != "UNKNOWN" else "",
+                    "move": word(move) if move and move not in ("unknown", "unsupported") else ""})
+
+    score = view.get("score") or {}
+    dims = [{"key": k, "label": zh.get("dim." + k, label), "value": score[k],
+             "weight": config.SCORE_WEIGHTS[k]}
+            for k, label in _SCORE_DIMS if k in config.SCORE_WEIGHTS and score.get(k) is not None]
+    return {"facts": [[k, v] for k, v in facts if v],
+            "shots": out,
+            "families": {f: zh["sgf." + f] for f in ("close", "mcu", "mid", "wide")},
+            "sized": [grammar.get("scaled") or 0, grammar.get("labelled") or 0],
+            "score": {"overall": score.get("overall"), "dims": dims,
+                      "reasoning": told("reasoning", score.get("reasoning")),
+                      "model": score.get("model_used") or ""} if dims else None,
+            "marks": [{"t": m["t_sec"], "label": m.get("label") or "", "note": m.get("note") or ""}
+                      for m in view.get("marks") or []]}
+
+
+def _post(view: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The post the clip came from: its text, its counts, what else was in it."""
+    post = view.get("post")
+    if not post:
+        return None
+    media = []
+    for m in post.get("media") or []:
+        media.append({"idx": m["idx"], "kind": m["kind"],
+                      "image_id": m["id"] if m["kind"] == "image" and m.get("file_path") else None,
+                      "clip_id": m.get("analyzed_video_id"), "request": m.get("request_status"),
+                      "error": m.get("request_error") or ""})
+    return {"id": post["video_id"], "caption": post.get("caption") or "",
+            "thread": post.get("self_thread") or [], "fetched_at": post.get("fetched_at") or "",
+            "counts": [[n, post[k]] for n, k in (("讚", "like_count"), ("回覆", "reply_count"),
+                                                ("轉發", "repost_count"), ("引用", "quote_count"))
+                       if post.get(k) is not None],
+            "media": media}
+
+
 def get_clip(conn: db.sqlite3.Connection, video_id: str) -> Optional[Dict[str, Any]]:
-    from .inspector import _zh_for, build_inspect_view
+    from .inspector import _plain, _zh_for, build_inspect_view
     view = build_inspect_view(conn, video_id)
     if view is None:
         return None
@@ -106,6 +176,8 @@ def get_clip(conn: db.sqlite3.Connection, video_id: str) -> Optional[Dict[str, A
     frames = [dict(k) for k in view["keyframes"] if k["timestamp_sec"] is not None]
     frames.sort(key=lambda k: k["timestamp_sec"])
     dur = float(view.get("duration") or 0.0)
+    how = _anatomy(view, shots)
+    look = {s["start"]: s for s in how["shots"]}
     cells = []  # type: List[Dict[str, Any]]
     seen = set()
     for i, k in enumerate(frames):
@@ -123,6 +195,8 @@ def get_clip(conn: db.sqlite3.Connection, video_id: str) -> Optional[Dict[str, A
         desc = _zh_for(view, "description", str(k["id"]), desc) or desc
         cells.append({"keyframe_id": k["id"], "t_sec": round(ts, 3), "start_sec": round(start, 3),
                       "dur_sec": round(max(end - start, 0.0), 2), "measured": shot is not None,
+                      "look": [w for w in (look[start]["size"], look[start]["move"]) if w]
+                      if shot is not None else [],
                       "description": desc})
     row = db.get_video(conn, video_id)
     title, by_model = _display_title(row["title"], summary)
@@ -131,7 +205,10 @@ def get_clip(conn: db.sqlite3.Connection, video_id: str) -> Optional[Dict[str, A
             "platform": view["platform"], "uploader": view.get("uploader"), "url": view["url"],
             "duration_sec": dur, "summary": summary, "has_video": bool(view.get("has_video")),
             "shot_count": len(shots), "cells": cells,
-            "segments": [{"start": s["start"], "text": s["text"]} for s in view.get("segments") or []],
+            "how": how, "post": _post(view), "speech": view.get("transcript") or "",
+            "segments": [{"start": s["start"], "end": s["end"], "text": _plain(s["text"]),
+                          "zh": _plain(_zh_for(view, "transcript_segment", s["ref"], s["text"]))}
+                         for s in view.get("segments") or []],
             "note": annotate.get(conn, video_id).get("note") or ""}
 
 

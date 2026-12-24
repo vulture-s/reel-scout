@@ -4,6 +4,12 @@
 
 ### Added
 
+- **One page per clip.** Everything the inspector showed is now on the `/scout`
+  clip page: cuts, waveform and marks on one line, a stretch to take out (drag
+  over the sound) with its SRT, shot size and movement beside each still, the
+  decoded structure, the score with its weights, captions in the player, and the
+  original post. `/scout` no longer sends you to `/inspect/<id>`; that page is
+  still served, still bilingual, and links to the new one.
 - **`/scout` is browsed, not classified.** Words in a clip's title, summary,
   shot descriptions and transcript link to every other clip that mentions them,
   each result saying where it was found; a maker's name lists their clips; each
@@ -23,6 +29,9 @@
 
 ### Fixed
 
+- **`<b>` in transcripts.** YouTube serves a caption author's own bold tags
+  escaped, so they survived parsing and were shown as text. New transcripts drop
+  them; stored ones are cleaned when shown.
 - **Dissolves and fades are counted as cuts.** ffmpeg's scene score measures
   how much more a frame changed than the previous one, so a dissolve -- the
   same change spread evenly over the fade -- cancels itself out: a 1.5s
