@@ -1,7 +1,7 @@
 Fonts bundled with reel-scout
 =============================
 
-All three faces are licensed under the SIL Open Font License 1.1 (OFL), which
+The first three faces below are licensed under the SIL Open Font License 1.1 (OFL), which
 permits bundling and embedding in documents and applications.
 
   Archivo Black   — Omnibus-Type            https://fonts.google.com/specimen/Archivo+Black
@@ -16,3 +16,9 @@ the glyphs actually needed depend on the content being exported, so a CJK subset
 is generated per-export from that export's own text (see theme.cjk_subset).
 
 Full OFL text: https://openfontlicense.org
+
+Cubic 11 (俐方體11號)
+--------------------
+cubic-11.woff2 is the unmodified web font from https://github.com/ACh-K/Cubic-11
+(v1.500, Traditional Chinese pixel face), used by the /scout pages. Its licence
+text ships next to it as cubic-11-OFL.txt.

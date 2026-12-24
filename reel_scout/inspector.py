@@ -28,7 +28,7 @@ import subprocess
 from urllib.parse import urlsplit
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import (annotate, config, db, i18n, label_shots,
+from . import (annotate, boards, config, databank, db, i18n, label_shots,
                marks as marks_mod, theme)
 from .viewer import build_video_view
 from .utils import paths as media_paths
@@ -1128,7 +1128,8 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 self._request_analysis(path[len("/api/request-analysis/"):])
                 return
             if not (path.startswith("/api/annotate/") or path == "/api/groups"
-                    or path.startswith("/api/groups/")):
+                    or path.startswith("/api/groups/")
+                    or path == "/api/boards" or path.startswith("/api/boards/")):
                 self._send(404, "not found")
                 return
             try:
@@ -1136,8 +1137,9 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
             except ValueError:
                 length = 0
             # A note is small; a multi-megabyte body here is a mistake or an
-            # abuse, and reading it first would be the damage.
-            if length > 64 * 1024:
+            # abuse, and reading it first would be the damage. A full board (200
+            # slots with notes) is the one legitimately larger body.
+            if length > (1024 if path.startswith("/api/boards/") else 64) * 1024:
                 self._send(413, json.dumps({"error": "payload too large"}),
                            "application/json")
                 return
@@ -1154,7 +1156,8 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 return
             conn = db.get_connection()
             try:
-                status, body = annotate.handle_api(conn, "POST", path, payload)
+                api = boards if path.startswith("/api/boards") else annotate
+                status, body = api.handle_api(conn, "POST", path, payload)
             finally:
                 conn.close()
             self._send(status, json.dumps(body, ensure_ascii=False),
@@ -1195,6 +1198,22 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
         def _route(self, path, conn):
             if path.startswith("/api/post-media/"):
                 self._post_media(conn, path[len("/api/post-media/"):])
+                return
+            if path in ("/scout", "/scout/") or path.startswith("/scout/"):
+                found = databank.asset(path[len("/scout"):].lstrip("/"))
+                if found is None:
+                    self._send(404, "not found")
+                else:
+                    self._send(200, found[0], found[1], {"Cache-Control": "no-cache"})
+                return
+            if path in ("/api/clips", "/api/find", "/api/boards") or path.startswith(
+                    ("/api/clips/", "/api/boards/")):
+                if not path.startswith("/api/boards"):
+                    status, body = databank.handle_api(conn, path, urlsplit(self.path).query)
+                else:
+                    status, body = boards.handle_api(conn, "GET", path, None)
+                self._send(status, json.dumps(body, ensure_ascii=False),
+                           "application/json; charset=utf-8", {"Cache-Control": "no-store"})
                 return
             if path == "/api/groups" or path.startswith("/api/groups/"):
                 status, body = annotate.handle_api(conn, "GET", path, None)

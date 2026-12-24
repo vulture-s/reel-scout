@@ -18,7 +18,7 @@ from .utils.stderr import warn
 #: added here or callers can never filter on it (test_mcp guards the writers).
 VIDEO_STATUSES = ("downloaded", "transcribed", "analyzed", "invalid")
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -960,6 +960,34 @@ def _migrate_v24_to_v25(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+_BOARDS_SQL = """
+        CREATE TABLE IF NOT EXISTS boards (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            title       TEXT NOT NULL DEFAULT '',
+            rev         INTEGER NOT NULL DEFAULT 1,
+            created_at  TEXT DEFAULT (datetime('now')),
+            updated_at  TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS board_slots (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            position    INTEGER NOT NULL,
+            video_id    TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            t_sec       REAL NOT NULL,
+            dur_sec     REAL NOT NULL,
+            note        TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_board_slots_board ON board_slots(board_id, position);
+"""
+
+
+def _migrate_v25_to_v26(conn: sqlite3.Connection) -> None:
+    """Shot boards (schema v25 -> v26): two new tables, nothing existing touched."""
+    conn.executescript(_BOARDS_SQL)
+    conn.execute("UPDATE schema_version SET version = 26 WHERE version = 25")
+    conn.commit()
+
+
 def _backfill_script_mix(conn: sqlite3.Connection,
                          video_id: Optional[str] = None) -> None:
     """Recompute ``script_mix`` from the stored ``text_full`` (one row or all)."""
@@ -1076,6 +1104,10 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> sqlite3.Connection:
             current_ver = 24
         if current_ver < 25:
             _migrate_v24_to_v25(conn)
+            current_ver = 25
+        if current_ver < 26:
+            _migrate_v25_to_v26(conn)
+    conn.executescript(_BOARDS_SQL)  # fresh installs never run the ladder
     # Fresh installs never run the ladder, so every table added by a migration
     # also needs a CREATE IF NOT EXISTS here -- the same reason audio_events
     # below is repeated.

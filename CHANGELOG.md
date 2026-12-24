@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **`/scout`: a new front page for the library, and shot boards.** Served by
+  `reel-scout view` next to the existing pages. Search covers titles, notes,
+  summaries, what was said and what the frames show; a clip opens as a grid of
+  its shots, and any of them can be put on a board -- an ordered, timed list of
+  what you are going to shoot, exportable as text or JSON. Boards live in two
+  new tables (schema v26). Bundles the Cubic 11 pixel face (OFL).
+
 ### Fixed
 
 - **Dissolves and fades are counted as cuts.** ffmpeg's scene score measures
