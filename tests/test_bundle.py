@@ -136,3 +136,30 @@ def test_a_silent_reel_page_still_says_why(temp_db):
         conn.close()
     assert page["ok"] is True
     assert 'data-i18n="noTranscriptNote"' in page["html"]
+
+
+def test_a_reel_titled_index_is_not_overwritten_by_the_index(temp_db, tmp_path):
+    """Its page was written to index.html, then replaced by the list of pages --
+    which went on listing it, linking to itself."""
+    conn = sqlite3.connect(temp_db)
+    conn.row_factory = sqlite3.Row
+    vid = _seed(conn, title="Index")
+    out = tmp_path / "course"
+    entry = bundle.build_bundle(conn, str(out))["written"][0]
+    conn.close()
+
+    page = (out / entry["file"]).read_text(encoding="utf-8")
+    assert "data:video/mp4;base64," in page, "the reel's own page is gone"
+    assert entry["file"] == "index-%s.html" % vid[:4]
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert 'href="%s"' % entry["file"] in index
+
+
+def test_other_reels_keep_the_file_name_they_had(temp_db, tmp_path):
+    """Pages get linked to and passed around, so only the clash is renamed."""
+    conn = sqlite3.connect(temp_db)
+    conn.row_factory = sqlite3.Row
+    _seed(conn, title="Index of Coffee")
+    entry = bundle.build_bundle(conn, str(tmp_path / "course"))["written"][0]
+    conn.close()
+    assert entry["file"] == "index-of-coffee.html"

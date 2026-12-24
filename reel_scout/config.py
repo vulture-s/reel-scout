@@ -186,11 +186,35 @@ def batch_score_timeout() -> float:
     return float(os.getenv("BATCH_SCORE_TIMEOUT", "0")) or (LLM_TIMEOUT * 2 + 60)
 
 
+# Simplified -> Traditional at the source (needs the `zh` extra): the analysis
+# inspire feeds the LLM, and Simplified transcripts / subtitles on save (the
+# received text is kept in transcripts.*_original). s2twp = Taiwan phrasing
+# (视频 -> 影片), s2tw = per character, off = store / send as received.
+ZH_CONVERT = os.getenv("REEL_SCOUT_ZH_CONVERT", "s2twp")
+# Optional YAML/JSON `source: replacement` table applied after OpenCC.
+ZH_HOTWORDS = os.getenv("REEL_SCOUT_ZH_HOTWORDS", "")
+# inspire re-asks the LLM at most this many times when its answer drops or
+# renames a real name from the analysis (0 = check once, never re-ask).
+INSPIRE_NAME_RETRIES = int(os.getenv("INSPIRE_NAME_RETRIES", "2"))
+
 OPENCLAW_BASE_URL = os.getenv("OPENCLAW_BASE_URL", "http://localhost:18789/v1")
 OPENCLAW_MODEL = os.getenv("OPENCLAW_MODEL", "")
 
 # --- Whisper ---
-WHISPER_BACKEND = os.getenv("WHISPER_BACKEND", "faster-whisper")
+# auto (default) / faster-whisper / whisper-cpp / mlx. `mlx` = mlx-whisper on
+# Metal (Apple Silicon only, `mlx` extra; issue #113) -- faster-whisper is
+# CPU-only on macOS. An explicit `mlx` that cannot run falls back to
+# faster-whisper with a one-line notice.
+#
+# `auto` picks mlx when it can run here (Apple Silicon + the `mlx` extra) and
+# faster-whisper otherwise. A/B on 5 clips with human Chinese subtitles
+# (2026-10-20, M2 Max): mean CER 9.5% for mlx large-v3 vs 9.4% for
+# faster-whisper large-v3 -- within the per-clip spread -- at RTF 0.11-0.37 vs
+# 1.17-1.79. large-v3-turbo averaged 10.2% but swung the most per clip (A:
+# 10.5% vs 3.5%), so the model default stays large-v3.
+# With mlx, WHISPER_MODEL is large-v3 / large-v3-turbo or an HF repo id.
+WHISPER_BACKENDS = ("auto", "faster-whisper", "whisper-cpp", "mlx")
+WHISPER_BACKEND = os.getenv("WHISPER_BACKEND", "auto")
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
 # Language handling. Defaults reproduce prior behavior (detect-once, transcribe).
 #   WHISPER_LANGUAGE=""      -> auto-detect (whisper locks one language from the opening window)
@@ -236,6 +260,46 @@ WHISPER_ZH_PROMPT = os.getenv("WHISPER_ZH_PROMPT", "以下是一段繁體中文�
 
 # --- Crawl ---
 IG_COOKIES_FILE = os.getenv("IG_COOKIES_FILE", "")
+
+
+def ig_cookies_file() -> str:
+    """The cookies path in effect *now*.
+
+    `crawl --cookies` / `browse --cookies` / MCP `crawl.cookies` set
+    os.environ after this module was imported, so reading the module-level
+    IG_COOKIES_FILE alone made all three flags silent no-ops. The live env
+    wins; the import-time value is the fallback (and what tests patch).
+    """
+    path = os.environ.get("IG_COOKIES_FILE", IG_COOKIES_FILE) or ""
+    return os.path.expanduser(path) if path else ""
+
+
+# YouTube sometimes answers with "Sign in to confirm you're not a bot" for
+# every format; a logged-in cookie jar passes it. It is intermittent per IP:
+# on 2026-12-20 (M2 Max) five Shorts failed that way and all five succeeded
+# when re-run with a jar, yet a few hours later the same machine fetched
+# metadata logged-out. So this is opt-in, not a requirement.
+# Separate from IG_COOKIES_FILE so a YouTube jar is never sent to Instagram
+# (or the reverse); the two may still point at the same file.
+YT_COOKIES_FILE = os.getenv("YT_COOKIES_FILE", "")
+
+
+def yt_cookies_file() -> str:
+    """The YouTube cookies path in effect *now* (live env wins, as above)."""
+    path = os.environ.get("YT_COOKIES_FILE", YT_COOKIES_FILE) or ""
+    return os.path.expanduser(path) if path else ""
+
+
+def check_cookies_path(path: str) -> str:
+    """Validate an explicitly passed cookies path; return it expanded.
+
+    An explicit flag that points nowhere is a typo, not a preference -- fail
+    instead of crawling logged-out and blaming the cookies afterwards.
+    """
+    p = os.path.expanduser(path)
+    if not os.path.isfile(p):
+        raise ValueError("cookies file not found: %s" % p)
+    return p
 RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "10"))
 
 # --- Vision ---
@@ -255,6 +319,14 @@ KEYFRAME_MAX = int(os.getenv("KEYFRAME_MAX", "8"))
 KEYFRAME_LONG_SEC = float(os.getenv("KEYFRAME_LONG_SEC", "180"))
 KEYFRAME_PER_MIN = float(os.getenv("KEYFRAME_PER_MIN", "2"))
 KEYFRAME_MAX_LONG = int(os.getenv("KEYFRAME_MAX_LONG", "40"))
+# The flat short-form cap had the mirror-image defect of the one above: a 37-second
+# montage with 23 shots got 12 frames, so the VLM saw every other shot and four of
+# the six locations in it never reached the model. Short clips whose scene pass finds
+# more cuts than KEYFRAME_MAX now earn one frame per shot, up to this ceiling. Only
+# fast-cut clips spend more; a clip with fewer cuts than KEYFRAME_MAX is unchanged.
+# 0 turns it off (flat KEYFRAME_MAX, the previous behaviour). See
+# keyframe.shot_frame_cap().
+KEYFRAME_SHOT_CAP = int(os.getenv("KEYFRAME_SHOT_CAP", "30"))
 
 # Near-duplicate keyframe removal. `frame_cap` above decides how many frames a
 # clip may spend; this decides how many it actually needs. They are different
@@ -304,6 +376,16 @@ SCORE_DIMENSIONS = tuple(SCORE_WEIGHTS)
 
 # --- Audio ---
 PANNS_MODEL_PATH = os.getenv("PANNS_MODEL_PATH", "")
+
+# CLAP sound search (`search-sound`, `clap` extra). The ONNX export is not in
+# the repo: point REEL_SCOUT_CLAP_DIR at it, or put it in the default below.
+# Files are sha256-checked on load (reel_scout/audio/clap.py). The int8 audio
+# graph is 3.6x smaller and 2x faster but its retrieval top-1 agrees with fp32
+# for only 84% of queries (top-10 overlap 92%), so fp32 is the default.
+CLAP_MODEL_TAG = "larger_clap_general@16c8cc3"
+CLAP_MODEL_DIR = os.getenv("REEL_SCOUT_CLAP_DIR", "") or os.path.join(
+    DATA_DIR, "models", "clap", CLAP_MODEL_TAG)
+CLAP_AUDIO_VARIANT = os.getenv("CLAP_AUDIO_VARIANT", "fp32")
 AUDIO_WINDOW_SEC = float(os.getenv("AUDIO_WINDOW_SEC", "2.0"))
 AUDIO_HOP_SEC = float(os.getenv("AUDIO_HOP_SEC", "1.0"))
 #: Confidence a window's dominant class must clear to be recorded. Music and
@@ -344,6 +426,11 @@ OCR_ENABLED = os.getenv("OCR_ENABLED", "true").lower() in ("true", "1", "yes")
 #                  a tesseract binary; falls back to vlm if unavailable). Stronger
 #                  CJK, but violates minimal-deps, hence off by default.
 OCR_ENGINE = os.getenv("OCR_ENGINE", "vlm")
+# tesseract language models (`+`-joined). Without one tesseract reads English
+# only, and Chinese captions come back as Latin noise that, being non-empty,
+# replaces the VLM's correct reading. A model that is not installed makes
+# tesseract fail, which falls back to the VLM text rather than to noise.
+OCR_LANG = os.getenv("OCR_LANG", "chi_tra+eng")
 
 # --- Shot metrics (§4E evidence-based pacing) ---
 # Measure cut rhythm (cuts/min) + audio energy/BPM so the pacing score rests on
@@ -352,6 +439,33 @@ OCR_ENGINE = os.getenv("OCR_ENGINE", "vlm")
 SHOT_METRICS_ENABLED = os.getenv("SHOT_METRICS_ENABLED", "true").lower() in ("true", "1", "yes")
 # Scene-change score threshold for counting a hard cut (matches keyframe scene mode).
 SHOT_SCENE_THRESHOLD = float(os.getenv("SHOT_SCENE_THRESHOLD", "0.3"))
+# Gradual transitions (dissolves / fades), which the scene filter cannot see.
+# See shots.gradual_cut_times for the method; the values are from synthetic
+# xfade / pan / zoom clips (tests/test_gradual_transitions.py).
+SHOT_GRADUAL_ENABLED = os.getenv("SHOT_GRADUAL_ENABLED", "true").lower() in ("true", "1", "yes")
+SHOT_GRADUAL_FPS = float(os.getenv("SHOT_GRADUAL_FPS", "4"))
+SHOT_GRADUAL_WINDOWS_SEC = os.getenv("SHOT_GRADUAL_WINDOWS_SEC", "1.0,2.0")
+SHOT_GRADUAL_MIN_DIFF = float(os.getenv("SHOT_GRADUAL_MIN_DIFF", "0.08"))
+SHOT_GRADUAL_STEADY_RATIO = float(os.getenv("SHOT_GRADUAL_STEADY_RATIO", "3.0"))
+SHOT_GRADUAL_STEADY_STEP = float(os.getenv("SHOT_GRADUAL_STEADY_STEP", "0.06"))
+# The scene pass decodes the whole file: budget = max(MIN, duration * PER_SEC).
+SHOT_PASS_TIMEOUT_MIN = float(os.getenv("SHOT_PASS_TIMEOUT_MIN", "180"))
+SHOT_PASS_TIMEOUT_PER_SEC = float(os.getenv("SHOT_PASS_TIMEOUT_PER_SEC", "0.5"))
+# `style.pacing` bands, in measured cuts/min. The merge LLM writes that label
+# before the measurement is folded in, and across 220 short clips (2026-10-29)
+# its label was noise: 84% "medium", and the clips it called "slow" averaged
+# 56.7 cuts/min against 32.4 for "medium". The defaults are that corpus's
+# terciles (p33 7.9, p67 24.6), rounded. A measured clip is labelled from these;
+# an unmeasured one keeps the LLM's word.
+PACING_SLOW_BELOW_CPM = float(os.getenv("PACING_SLOW_BELOW_CPM", "8"))
+PACING_FAST_FROM_CPM = float(os.getenv("PACING_FAST_FROM_CPM", "25"))
+# Flash runs: MICRO_RUN_MIN or more consecutive shots each shorter than
+# MICRO_SHOT_SEC are one strobe / flash-montage / stop-motion stretch. Counted
+# once in `segment_count`, which also sets how far a short clip's keyframe cap
+# may grow (KEYFRAME_SHOT_CAP), so a stop-motion reel stops buying 30 VLM calls
+# on near-identical frames. See shots.flash_runs().
+MICRO_SHOT_SEC = float(os.getenv("MICRO_SHOT_SEC", "0.2"))
+MICRO_RUN_MIN = int(os.getenv("MICRO_RUN_MIN", "3"))
 
 # --- External tools ---
 FFMPEG_BIN = os.getenv("FFMPEG_BIN", "ffmpeg")
@@ -400,6 +514,9 @@ def show() -> str:
         f" (retries={LLM_MAX_RETRIES}, backoff={LLM_RETRY_BACKOFF:g}s)",
         f"OPENCLAW_BASE_URL:    {OPENCLAW_BASE_URL}",
         f"OPENCLAW_MODEL:       {OPENCLAW_MODEL or '(auto)'}",
+        f"ZH_CONVERT:           {ZH_CONVERT}",
+        f"ZH_HOTWORDS:          {ZH_HOTWORDS or '(none)'}",
+        f"INSPIRE_NAME_RETRIES: {INSPIRE_NAME_RETRIES}",
         f"WHISPER_BACKEND:      {WHISPER_BACKEND}",
         f"WHISPER_MODEL:        {WHISPER_MODEL}",
         f"WHISPER_LANGUAGE:     {WHISPER_LANGUAGE or '(auto)'}",
@@ -407,22 +524,26 @@ def show() -> str:
         f"WHISPER_MULTILINGUAL: {WHISPER_MULTILINGUAL}",
         f"WHISPER_CHUNK_LENGTH: {WHISPER_CHUNK_LENGTH or '(default)'}",
         f"WHISPER_GUARD:        {WHISPER_GUARD_ENABLED}",
-        f"IG_COOKIES_FILE:      {IG_COOKIES_FILE or '(not set)'}",
+        f"IG_COOKIES_FILE:      {ig_cookies_file() or '(not set)'}",
+        f"YT_COOKIES_FILE:      {yt_cookies_file() or '(not set)'}",
         f"RATE_LIMIT_PER_MINUTE:{RATE_LIMIT_PER_MINUTE}",
         f"KEYFRAME_STRATEGY:    {KEYFRAME_STRATEGY}",
         f"KEYFRAME_MAX:         {KEYFRAME_MAX}",
         f"KEYFRAME_LONG_SEC:    {KEYFRAME_LONG_SEC}",
         f"KEYFRAME_PER_MIN:     {KEYFRAME_PER_MIN}",
         f"KEYFRAME_MAX_LONG:    {KEYFRAME_MAX_LONG}",
+        f"KEYFRAME_SHOT_CAP:    {KEYFRAME_SHOT_CAP or 'off'}",
         f"KEYFRAME_DEDUPE:      {'on' if KEYFRAME_DEDUPE else 'off'}"
         f" (dist<={KEYFRAME_DEDUPE_DISTANCE},"
         f" gap<={KEYFRAME_DEDUPE_MAX_GAP_SEC:g}s, floor={KEYFRAME_DEDUPE_MIN})",
         f"KEYFRAME_RESOLUTION:  {KEYFRAME_RESOLUTION or '(native)'}",
         f"PANNS_MODEL_PATH:     {PANNS_MODEL_PATH or '(not set)'}",
+        f"CLAP_MODEL_DIR:       {CLAP_MODEL_DIR} ({CLAP_AUDIO_VARIANT})",
         f"AUDIO_WINDOW_SEC:     {AUDIO_WINDOW_SEC}",
         f"AUDIO_HOP_SEC:        {AUDIO_HOP_SEC}",
         f"SHOT_METRICS_ENABLED: {SHOT_METRICS_ENABLED}",
         f"SHOT_SCENE_THRESHOLD: {SHOT_SCENE_THRESHOLD}",
+        f"PACING bands (cpm):   slow <{PACING_SLOW_BELOW_CPM:g}, fast >={PACING_FAST_FROM_CPM:g}",
         f"OCR_ENABLED:          {OCR_ENABLED}",
         f"OCR_ENGINE:           {OCR_ENGINE}",
         f"FFMPEG_BIN:           {FFMPEG_BIN}",

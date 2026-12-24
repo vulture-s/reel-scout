@@ -11,7 +11,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import config
 from .utils.stderr import warn
 
-SCHEMA_VERSION = 20
+#: Every value `videos.status` can hold, in lifecycle order. The schema default
+#: is 'downloaded'; transcription advances it to 'transcribed', the merge step to
+#: 'analyzed', and validity.py parks unusable clips at 'invalid'. The MCP
+#: `list_videos` schema publishes this tuple as its enum, so a new status must be
+#: added here or callers can never filter on it (test_mcp guards the writers).
+VIDEO_STATUSES = ("downloaded", "transcribed", "analyzed", "invalid")
+
+SCHEMA_VERSION = 25
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -42,7 +49,11 @@ CREATE TABLE IF NOT EXISTS transcripts (
     segments_json   TEXT,
     whisper_model   TEXT,
     duration_sec    REAL,
-    created_at      TEXT DEFAULT (datetime('now'))
+    created_at      TEXT DEFAULT (datetime('now')),
+    text_full_original     TEXT,
+    segments_json_original TEXT,
+    zh_conversion          TEXT,
+    script_mix             TEXT
 );
 
 CREATE TABLE IF NOT EXISTS keyframe_runs (
@@ -52,7 +63,8 @@ CREATE TABLE IF NOT EXISTS keyframe_runs (
     requested_max     INTEGER,
     selector_version  INTEGER DEFAULT 0,
     superseded_at     TEXT,
-    created_at        TEXT DEFAULT (datetime('now'))
+    created_at        TEXT DEFAULT (datetime('now')),
+    published         INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS keyframes (
@@ -171,19 +183,52 @@ CREATE INDEX IF NOT EXISTS idx_annotations_starred ON video_annotations(starred)
 # Low-cardinality analysis tags that are mirrored from full_json into indexed
 # columns on `analyses` so they can be filtered/aggregated without JSON scans.
 # (column name -> extractor) — full_json stays the source of truth.
+def _canonical_tag(value: Any, allowed: Tuple[str, ...]) -> Optional[str]:
+    """`value` mapped onto the closed vocabulary, or None when it is not in it.
+
+    These columns are what stats/patterns/compare GROUP BY. `ingest` rejects an
+    off-vocabulary value for that reason, but the local merge path stored the
+    model's own spelling, so "Question" / "talking head" / "Educational" each
+    became a one-member category in every aggregate. Case and spacing variants
+    are folded onto the canonical value; anything else is left out of the index
+    (full_json, the source of truth, still carries what the model said).
+    """
+    if not isinstance(value, str):
+        return None
+    v = value.strip().lower()
+    if not v:
+        return None
+    for cand in (v, v.replace(" ", "_"), v.replace(" ", "-"),
+                 v.replace("_", "-"), v.replace("-", "_")):
+        if cand in allowed:
+            return cand
+    return None
+
+
 def _extract_tag_columns(data: Dict[str, Any]) -> Dict[str, Any]:
-    hook = data.get("hook") or {}
-    style = data.get("style") or {}
-    eng = data.get("engagement_signals") or {}
-    return {
-        "content_type": data.get("content_type"),
-        "opening_type": hook.get("opening_type"),
-        "cta_type": hook.get("cta_type"),
-        "style_format": style.get("format"),
-        "style_pacing": style.get("pacing"),
-        "emotion": eng.get("emotion"),
-        "content_structure": data.get("content_structure"),
+    from .ingest import _ENUMS  # lazy: ingest imports db
+
+    if not isinstance(data, dict):
+        data = {}
+
+    def section(name: str) -> Dict[str, Any]:
+        v = data.get(name)
+        return v if isinstance(v, dict) else {}
+
+    hook = section("hook")
+    style = section("style")
+    eng = section("engagement_signals")
+    raw = {
+        "content_type": (data.get("content_type"), (None, "content_type")),
+        "opening_type": (hook.get("opening_type"), ("hook", "opening_type")),
+        "cta_type": (hook.get("cta_type"), ("hook", "cta_type")),
+        "style_format": (style.get("format"), ("style", "format")),
+        "style_pacing": (style.get("pacing"), ("style", "pacing")),
+        "emotion": (eng.get("emotion"), ("engagement_signals", "emotion")),
+        "content_structure": (data.get("content_structure"),
+                              (None, "content_structure")),
     }
+    return {col: _canonical_tag(val, _ENUMS[key]) for col, (val, key) in raw.items()}
 
 
 def _video_id(platform: str, platform_id: str) -> str:
@@ -806,6 +851,161 @@ def _migrate_v19_to_v20(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+#: Columns v21 adds to `transcripts` (see `_migrate_v20_to_v21`).
+_TRANSCRIPT_ORIGINAL_COLUMNS = (
+    ("text_full_original", "TEXT"),
+    ("segments_json_original", "TEXT"),
+    ("zh_conversion", "TEXT"),
+)
+
+
+def _migrate_v20_to_v21(conn: sqlite3.Connection) -> None:
+    """A converted transcript keeps what it was converted from (v20 -> v21).
+
+    Hevin 2026-10-14: a Simplified transcript (a ``zh-Hans`` caption track, or
+    Whisper normalising to Simplified despite the seed prompt) is stored
+    converted to Traditional -- but the received text is the source of truth
+    and is not thrown away. Three nullable columns:
+
+      * ``text_full_original`` / ``segments_json_original`` -- the text exactly
+        as received, set only when the conversion changed something;
+      * ``zh_conversion`` -- what was applied (``s2twp``, ``s2tw``, with
+        ``+hotwords`` when a hotword table was used).
+
+    NULL in all three reads correctly as "stored as received", which is what
+    every pre-v21 row is. Additive only: older code ignores the columns, and
+    `restore_transcript_originals` puts the received text back.
+    """
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(transcripts)")]
+    for name, decl in _TRANSCRIPT_ORIGINAL_COLUMNS:
+        if name not in cols:
+            conn.execute("ALTER TABLE transcripts ADD COLUMN %s %s" % (name, decl))
+    conn.execute("UPDATE schema_version SET version = 21")
+    conn.commit()
+
+
+def _migrate_v21_to_v22(conn: sqlite3.Connection) -> None:
+    """The mixed-script finding outlives the run that made it (v21 -> v22).
+
+    `save_transcript` has always detected a transcript that mixes traditional
+    and simplified -- and printed it to stderr, where it lived exactly as long
+    as the terminal or log file did (issue #114). The reader the warning is
+    *about* is someone searching the transcript months later, and they had
+    nothing to go on.
+
+    One nullable column, ``transcripts.script_mix``: JSON
+    ``{"trad": N, "simp": M, "minority": 0.43}`` when the stored text is mixed,
+    NULL when it is not. Existing rows are scanned once here so that NULL means
+    the same thing on every row ("checked, not mixed") rather than also meaning
+    "stored before anyone recorded this". The scan reads ``text_full`` and
+    writes only the new column -- nothing is converted.
+    """
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(transcripts)")]
+    if "script_mix" not in cols:
+        conn.execute("ALTER TABLE transcripts ADD COLUMN script_mix TEXT")
+    _backfill_script_mix(conn)
+    conn.execute("UPDATE schema_version SET version = 22")
+    conn.commit()
+
+
+def _migrate_v22_to_v23(conn: sqlite3.Connection) -> None:
+    """Add the audio_loudness table (schema v22 -> v23): programme loudness
+    (BS.1770 integrated LUFS, loudness range, sample and true peak) measured by
+    ffmpeg's ebur128. One row per video, like shot_metrics: measured numbers,
+    directly queryable. No backfill here -- `db backfill-loudness` fills old
+    clips without re-running analyze."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS audio_loudness (
+            video_id         TEXT PRIMARY KEY REFERENCES videos(id),
+            integrated_lufs  REAL,
+            lra_lu           REAL,
+            sample_peak_dbfs REAL,
+            true_peak_dbtp   REAL,
+            method           TEXT DEFAULT 'ffmpeg-ebur128',
+            created_at       TEXT DEFAULT (datetime('now'))
+        );
+    """)
+    conn.execute("UPDATE schema_version SET version = 23 WHERE version = 22")
+    conn.commit()
+
+
+def _migrate_v23_to_v24(conn: sqlite3.Connection) -> None:
+    """Add the CLAP sound-search index (schema v23 -> v24).
+
+    ``audio_clap`` is one row per video: which model / revision / audio variant
+    made the vectors, the window geometry, and the L2-normalised mean of the
+    window embeddings (a whole-clip vector). ``audio_clap_windows`` is one row
+    per 10 s window (5 s hop): its seconds and its 512-d embedding as float32
+    bytes, L2-normalised, so a search is a dot product. Vectors are only
+    comparable within one revision; search filters on it. No backfill here --
+    `db backfill-clap` fills old clips without re-running analyze."""
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS audio_clap (
+            video_id    TEXT PRIMARY KEY REFERENCES videos(id),
+            model       TEXT NOT NULL,
+            revision    TEXT NOT NULL,
+            variant     TEXT NOT NULL,
+            dim         INTEGER NOT NULL,
+            window_s    REAL NOT NULL,
+            hop_s       REAL NOT NULL,
+            n_windows   INTEGER NOT NULL,
+            duration_s  REAL,
+            mean_emb    BLOB,
+            created_at  TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS audio_clap_windows (
+            video_id    TEXT NOT NULL REFERENCES videos(id),
+            idx         INTEGER NOT NULL,
+            start_s     REAL NOT NULL,
+            end_s       REAL NOT NULL,
+            emb         BLOB NOT NULL,
+            PRIMARY KEY (video_id, idx)
+        );
+    """)
+    conn.execute("UPDATE schema_version SET version = 24 WHERE version = 23")
+    conn.commit()
+
+
+def _migrate_v24_to_v25(conn: sqlite3.Connection) -> None:
+    """Give keyframe runs an explicit published state (schema v24 -> v25).
+
+    A run used to count as current from the moment its row was written, before
+    it had any frames. The default is 1, so every existing row -- and any row an
+    older version still writes -- goes on reading as it did.
+
+    The exception is what a crash between saving frames and retiring the old run
+    left behind: two live runs with frames on one clip, both read as current.
+    The older one was published; the newer one never got that far."""
+    try:
+        conn.execute("ALTER TABLE keyframe_runs ADD COLUMN "
+                     "published INTEGER NOT NULL DEFAULT 1")
+    except sqlite3.OperationalError:
+        pass  # already there
+    conn.execute(
+        """UPDATE keyframe_runs SET published = 0
+           WHERE superseded_at IS NULL
+             AND id IN (SELECT run_id FROM keyframes)
+             AND EXISTS (SELECT 1 FROM keyframe_runs o
+                         WHERE o.video_id = keyframe_runs.video_id
+                           AND o.id < keyframe_runs.id AND o.superseded_at IS NULL
+                           AND o.id IN (SELECT run_id FROM keyframes))""")
+    conn.execute("UPDATE schema_version SET version = 25 WHERE version = 24")
+    conn.commit()
+
+
+def _backfill_script_mix(conn: sqlite3.Connection,
+                         video_id: Optional[str] = None) -> None:
+    """Recompute ``script_mix`` from the stored ``text_full`` (one row or all)."""
+    sql = "SELECT video_id, text_full FROM transcripts"
+    params: Tuple[Any, ...] = ()
+    if video_id is not None:
+        sql += " WHERE video_id = ?"
+        params = (video_id,)
+    updates = [(transcript_script_mix(text), vid)
+               for vid, text in conn.execute(sql, params).fetchall()]
+    conn.executemany("UPDATE transcripts SET script_mix = ? WHERE video_id = ?", updates)
+
+
 def init_db(conn: Optional[sqlite3.Connection] = None) -> sqlite3.Connection:
     if conn is None:
         # `REEL_SCOUT_DATA` defaults to "./data", i.e. relative to wherever the
@@ -894,6 +1094,21 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> sqlite3.Connection:
             current_ver = 19
         if current_ver < 20:
             _migrate_v19_to_v20(conn)
+            current_ver = 20
+        if current_ver < 21:
+            _migrate_v20_to_v21(conn)
+            current_ver = 21
+        if current_ver < 22:
+            _migrate_v21_to_v22(conn)
+            current_ver = 22
+        if current_ver < 23:
+            _migrate_v22_to_v23(conn)
+            current_ver = 23
+        if current_ver < 24:
+            _migrate_v23_to_v24(conn)
+            current_ver = 24
+        if current_ver < 25:
+            _migrate_v24_to_v25(conn)
     # Fresh installs never run the ladder, so every table added by a migration
     # also needs a CREATE IF NOT EXISTS here -- the same reason audio_events
     # below is repeated.
@@ -914,6 +1129,42 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> sqlite3.Connection:
             UNIQUE(video_id, t_sec)
         );
         CREATE INDEX IF NOT EXISTS idx_shot_motion_video ON shot_motion(video_id);
+    """)
+    # audio_loudness (v23) -- fresh installs never run the ladder.
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS audio_loudness (
+            video_id         TEXT PRIMARY KEY REFERENCES videos(id),
+            integrated_lufs  REAL,
+            lra_lu           REAL,
+            sample_peak_dbfs REAL,
+            true_peak_dbtp   REAL,
+            method           TEXT DEFAULT 'ffmpeg-ebur128',
+            created_at       TEXT DEFAULT (datetime('now'))
+        );
+    """)
+    # audio_clap + audio_clap_windows (v24) -- fresh installs never run the ladder.
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS audio_clap (
+            video_id    TEXT PRIMARY KEY REFERENCES videos(id),
+            model       TEXT NOT NULL,
+            revision    TEXT NOT NULL,
+            variant     TEXT NOT NULL,
+            dim         INTEGER NOT NULL,
+            window_s    REAL NOT NULL,
+            hop_s       REAL NOT NULL,
+            n_windows   INTEGER NOT NULL,
+            duration_s  REAL,
+            mean_emb    BLOB,
+            created_at  TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS audio_clap_windows (
+            video_id    TEXT NOT NULL REFERENCES videos(id),
+            idx         INTEGER NOT NULL,
+            start_s     REAL NOT NULL,
+            end_s       REAL NOT NULL,
+            emb         BLOB NOT NULL,
+            PRIMARY KEY (video_id, idx)
+        );
     """)
     # Always ensure audio_events table exists for fresh installs
     conn.executescript("""
@@ -1112,9 +1363,50 @@ def get_video_by_url(conn: sqlite3.Connection, url: str) -> Optional[sqlite3.Row
     except (ImportError, ValueError, RuntimeError):
         # An unparseable URL is a miss, not a crash: this is a lookup.
         return None
-    return conn.execute(
-        "SELECT * FROM videos WHERE platform = ? AND platform_id = ?",
-        (platform, platform_id)).fetchone()
+    return _find_clip(conn, platform, platform_id, url)
+
+
+def _find_clip(conn: sqlite3.Connection, platform: str, platform_id: str,
+               url: str) -> Optional[sqlite3.Row]:
+    """The row holding this clip, however it was keyed when it was stored.
+
+    Every slide of an Instagram carousel used to share one row, keyed on the
+    bare post code. Such a row is still the analysis of one particular slide:
+    it has to be found again rather than fetched a second time, and it must not
+    be handed out -- or written over -- for any other slide. Its stored URL says
+    which slide that is (`?img_index=N`, or none for the first video).
+
+    So a bare code never goes with a later index in a row written today: a later
+    slide is `CODE#N`, and a first video reached through such a link `CODE#1`.
+    """
+    def keyed(pid: str) -> Optional[sqlite3.Row]:
+        return conn.execute(
+            "SELECT * FROM videos WHERE platform = ? AND platform_id = ?",
+            (platform, pid)).fetchone()
+
+    row = keyed(platform_id)
+    if platform != "instagram":
+        return row
+    from .crawl.instagram import slide_param
+
+    code, _, slide = platform_id.partition("#")
+    if slide:
+        if row is None:
+            row = keyed(code)
+            if row is not None and slide_param(row["url"]) != int(slide):
+                row = None
+    elif row is None or slide_param(row["url"]) not in (None, slide_param(url)):
+        row = keyed(code + "#1")
+    return row
+
+
+def _insta_key(platform_id: str, url: str, taken: bool) -> str:
+    """The key for a new Instagram row; see `_find_clip`."""
+    from .crawl.instagram import slide_param
+
+    if "#" not in platform_id and (taken or slide_param(url)):
+        return platform_id + "#1"
+    return platform_id
 
 
 def upsert_video(
@@ -1131,6 +1423,14 @@ def upsert_video(
 ) -> str:
     vid = _video_id(platform, platform_id)
     existing = get_video(conn, vid)
+    if platform == "instagram":
+        clip = _find_clip(conn, platform, platform_id, url)
+        if clip is not None:
+            vid = clip["id"]
+        else:
+            platform_id = _insta_key(platform_id, url, taken=existing is not None)
+            vid = _video_id(platform, platform_id)
+        existing = clip
     if existing:
         conn.execute(
             """UPDATE videos SET title=COALESCE(?,title), uploader=COALESCE(?,uploader),
@@ -1207,6 +1507,58 @@ def scan_script_mix(text: str) -> Tuple[int, int]:
     return trad, simp
 
 
+def transcript_script_mix(text: Optional[str]) -> Optional[str]:
+    """The ``transcripts.script_mix`` value for `text`: JSON, or None if not mixed.
+
+    ``{"trad": N, "simp": M, "minority": 0.43}`` -- the two `scan_script_mix`
+    counts and the smaller one's share. None for single-script, non-Chinese or
+    empty text, so the column stays quiet where there is nothing to say.
+    """
+    if not text:
+        return None
+    trad, simp = scan_script_mix(text)
+    if not (trad and simp):
+        return None
+    return json.dumps({"trad": trad, "simp": simp,
+                       "minority": round(float(min(trad, simp)) / (trad + simp), 2)})
+
+
+def parse_script_mix(row: Any) -> Optional[Dict[str, Any]]:
+    """The decoded ``script_mix`` of a transcripts row, or None.
+
+    Tolerates rows without the column (a row built by hand, or read before
+    init_db ran) and a value that is not valid JSON -- a consumer asking
+    "is this mixed?" should get an answer, not an exception.
+    """
+    if row is None:
+        return None
+    try:
+        raw = row["script_mix"]
+    except (IndexError, KeyError):
+        return None
+    if not raw:
+        return None
+    try:
+        val = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if isinstance(val, dict) else None
+
+
+def script_mix_warning(mix: Optional[Dict[str, Any]]) -> Optional[str]:
+    """One-line consumer-facing warning for a parsed ``script_mix``, or None."""
+    if not mix:
+        return None
+    try:
+        trad, simp = int(mix.get("trad", 0)), int(mix.get("simp", 0))
+        minority = float(mix.get("minority", 0.0))
+    except (TypeError, ValueError):
+        return None
+    return ("transcript mixes traditional and simplified (%d / %d, minority %.0f%%) "
+            "-- a keyword search will silently miss whichever half it is not written in"
+            % (trad, simp, 100.0 * minority))
+
+
 #: How far past the end of the media a transcript may run before it is worth
 #: saying something. Whisper pads to its 30s decode window, so a little
 #: overshoot is normal and nagging about it would train people to ignore the
@@ -1280,6 +1632,121 @@ def warn_script_mix(text: str, where: str) -> None:
              % (where, trad, simp))
 
 
+#: Script / region subtags that mark a Chinese code as Simplified.
+_HANS_SUBTAGS = {"hans", "cn", "sg", "my"}
+
+
+def is_simplified_tag(language: Optional[str]) -> bool:
+    """True for ``zh-Hans`` / ``zh-CN`` / ``zh-SG`` / ``zh-MY`` (``-orig`` ignored)."""
+    if not language:
+        return False
+    parts = language.strip().lower().replace("_", "-").split("-")
+    if parts and parts[-1] == "orig":
+        parts = parts[:-1]
+    return bool(parts) and parts[0] == "zh" and bool(set(parts[1:]) & _HANS_SUBTAGS)
+
+
+_zh_missing_warned = False
+
+
+@dataclass
+class _ZhSourceResult:
+    text_full: str
+    segments_json: str
+    original_text: Optional[str] = None
+    original_segments: Optional[str] = None
+    applied: Optional[str] = None
+    notice: Optional[str] = None
+
+
+def _zh_to_traditional(language: Optional[str], text_full: str,
+                       segments_json: str) -> _ZhSourceResult:
+    """Convert a Simplified transcript to Traditional, keeping the original.
+
+    Runs when the text has Simplified-only characters (`scan_script_mix`) or
+    the source says it is Simplified (`is_simplified_tag`). Uses the same
+    converter as inspire (`zh_convert.build_converter`: REEL_SCOUT_ZH_CONVERT,
+    s2twp by default, then REEL_SCOUT_ZH_HOTWORDS). ``off`` stores the text as
+    received. Without the ``zh`` extra the text is stored as received and a
+    notice says so (once per process) -- never silently.
+
+    Nothing here may raise: a bad hotword file or mode costs the conversion,
+    not the transcript.
+    """
+    global _zh_missing_warned
+    out = _ZhSourceResult(text_full=text_full, segments_json=segments_json)
+    if not text_full:
+        return out
+    if not (scan_script_mix(text_full)[1] or is_simplified_tag(language)):
+        return out
+    from . import zh_convert
+    try:
+        conv = zh_convert.build_converter()
+    except (ValueError, OSError) as exc:
+        out.notice = ("  ⚠️  transcript is Simplified but the zh conversion settings are "
+                      "unusable (%s) — stored as received" % exc)
+        return out
+    if conv.mode == "off":
+        return out
+    if conv.opencc_missing:
+        if not _zh_missing_warned:
+            _zh_missing_warned = True
+            out.notice = ("  ⚠️  transcript is Simplified but opencc is not installed — "
+                          "stored as received, not converted to Traditional. %s"
+                          % zh_convert.INSTALL_HINT)
+        return out
+    new_text = conv(text_full)
+    new_segments = segments_json
+    try:
+        segs = json.loads(segments_json) if segments_json else None
+    except (TypeError, ValueError):
+        segs = None
+    if isinstance(segs, list):
+        changed = False
+        for seg in segs:
+            if isinstance(seg, dict) and isinstance(seg.get("text"), str):
+                converted = conv(seg["text"])
+                if converted != seg["text"]:
+                    seg["text"] = converted
+                    changed = True
+        if changed:
+            new_segments = json.dumps(segs, ensure_ascii=False)
+    if new_text == text_full and new_segments == segments_json:
+        return out
+    out.original_text = text_full
+    out.original_segments = segments_json
+    out.text_full = new_text
+    out.segments_json = new_segments
+    out.applied = conv.mode + ("+hotwords" if conv.table else "")
+    return out
+
+
+def restore_transcript_originals(conn: sqlite3.Connection,
+                                 video_id: Optional[str] = None) -> int:
+    """Put received text back where a zh conversion replaced it; returns rows.
+
+    The rollback for v21's source conversion: ``text_full`` / ``segments_json``
+    get their ``*_original`` values back and the three v21 columns are cleared,
+    so the row is exactly what a pre-v21 save would have stored. ``video_id``
+    limits it to one transcript.
+    """
+    sql = ("UPDATE transcripts SET text_full = text_full_original, "
+           "segments_json = COALESCE(segments_json_original, segments_json), "
+           "text_full_original = NULL, segments_json_original = NULL, zh_conversion = NULL "
+           "WHERE text_full_original IS NOT NULL")
+    params: Tuple[Any, ...] = ()
+    if video_id is not None:
+        sql += " AND video_id = ?"
+        params = (video_id,)
+    n = conn.execute(sql, params).rowcount
+    if n:
+        # The received text may itself be mixed; script_mix describes what is
+        # stored, so it follows the text back.
+        _backfill_script_mix(conn, video_id)
+    conn.commit()
+    return n
+
+
 def save_transcript(
     conn: sqlite3.Connection,
     video_id: str,
@@ -1289,10 +1756,11 @@ def save_transcript(
     whisper_model: str,
     duration_sec: float,
 ) -> None:
-    # Detect, do not convert. Normalising would mean picking traditional or
-    # simplified for every downstream consumer — a product decision, and one that
-    # needs opencc, which core install deliberately does not carry. Reporting the
-    # mix costs nothing and removes the part that actually hurts: not knowing.
+    # Simplified is converted to Traditional at the source, original kept
+    # (Hevin 2026-10-14 -- the product decision this comment used to defer):
+    # see `_zh_to_traditional`. The mix detector below still runs on what is
+    # actually stored, so a transcript that could not be converted (no zh
+    # extra, mode off) is reported exactly as before.
     #
     # Not gated on `language`: that field is wrong often enough to matter (one
     # library clip is tagged zh with an English transcript), and gating on it
@@ -1317,22 +1785,30 @@ def save_transcript(
     if not (text_full or "").strip():
         language = None
 
+    zh = _zh_to_traditional(language, text_full, segments_json)
+    text_full, segments_json = zh.text_full, zh.segments_json
+
+    # Stored with the row, not only printed (issue #114): the person this
+    # warning protects is whoever searches the transcript later, and stderr
+    # does not reach them. Consumers read it back via `parse_script_mix`.
+    script_mix = transcript_script_mix(text_full)
     notice = None
-    if text_full:
-        trad, simp = scan_script_mix(text_full)
-        if trad and simp:
-            minor = min(trad, simp)
-            total = trad + simp
-            notice = (
-                "  ⚠️  transcript mixes traditional and simplified "
-                "(%d / %d, minority %.0f%%) — a keyword search will silently "
-                "miss whichever half it is not written in" % (trad, simp, 100.0 * minor / total)
-            )
+    if script_mix:
+        mix = json.loads(script_mix)
+        trad, simp = mix["trad"], mix["simp"]
+        notice = (
+            "  ⚠️  transcript mixes traditional and simplified "
+            "(%d / %d, minority %.0f%%) — a keyword search will silently "
+            "miss whichever half it is not written in"
+            % (trad, simp, 100.0 * min(trad, simp) / (trad + simp))
+        )
     conn.execute(
         """INSERT OR REPLACE INTO transcripts
-           (video_id, language, text_full, segments_json, whisper_model, duration_sec)
-           VALUES (?,?,?,?,?,?)""",
-        (video_id, language, text_full, segments_json, whisper_model, duration_sec),
+           (video_id, language, text_full, segments_json, whisper_model, duration_sec,
+            text_full_original, segments_json_original, zh_conversion, script_mix)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (video_id, language, text_full, segments_json, whisper_model, duration_sec,
+         zh.original_text, zh.original_segments, zh.applied, script_mix),
     )
     # Advance to 'transcribed', never back to it. An analysed clip whose
     # transcript is re-saved keeps its analysis, and every export listing
@@ -1347,6 +1823,11 @@ def save_transcript(
         (video_id,),
     )
     conn.commit()
+    if zh.notice:
+        warn(zh.notice)
+    if zh.applied:
+        warn("  zh: Simplified transcript stored as Traditional (%s); the received "
+             "text is kept in text_full_original" % zh.applied)
     if notice:
         warn(notice)
     if overrun:
@@ -1375,7 +1856,7 @@ re-sampling.
 
 _CURRENT_RUN = (
     "(k.run_id IS NULL OR k.run_id IN "
-    " (SELECT id FROM keyframe_runs WHERE superseded_at IS NULL))"
+    " (SELECT id FROM keyframe_runs WHERE published = 1 AND superseded_at IS NULL))"
 )
 # `run_id IS NULL` counts as current on purpose: any writer that does not know
 # about runs still gets its frames read back. Losing rows to a filter they never
@@ -1404,10 +1885,11 @@ def begin_keyframe_run(
     requested_max: int,
     selector_version: int = SELECTOR_VERSION,
 ) -> int:
-    """Open a run and return its id. Supersedes nothing yet -- see commit."""
+    """Open a run and return its id. Not published, so nothing reads its frames
+    and nothing is superseded yet -- see commit."""
     cur = conn.execute(
-        "INSERT INTO keyframe_runs (video_id, strategy, requested_max, selector_version) "
-        "VALUES (?,?,?,?)",
+        "INSERT INTO keyframe_runs (video_id, strategy, requested_max, selector_version, "
+        "published) VALUES (?,?,?,?,0)",
         (video_id, strategy, requested_max, selector_version),
     )
     conn.commit()
@@ -1415,24 +1897,36 @@ def begin_keyframe_run(
 
 
 def commit_keyframe_run(conn: sqlite3.Connection, run_id: int, video_id: str) -> None:
-    """Make `run_id` the current one, superseding this video's earlier runs.
+    """Publish `run_id` as the current one, superseding this video's other runs.
 
     Deliberately separate from `begin_keyframe_run` and called only once frames
     are actually on disk. Superseding first would mean an extraction that dies
     halfway leaves the video with no current run at all -- old evidence retired
     before new evidence exists, which is worse than either state on its own.
+
+    Both updates are one transaction. A run still in progress elsewhere is left
+    alone: it was never current, and it supersedes this one when it publishes.
     """
     conn.execute(
         "UPDATE keyframe_runs SET superseded_at = datetime('now') "
-        "WHERE video_id = ? AND id != ? AND superseded_at IS NULL",
+        "WHERE video_id = ? AND id != ? AND published = 1 AND superseded_at IS NULL",
         (video_id, run_id),
     )
+    conn.execute("UPDATE keyframe_runs SET published = 1, superseded_at = NULL WHERE id = ?",
+                 (run_id,))
     conn.commit()
 
 
 def current_keyframe_run(conn: sqlite3.Connection, video_id: str) -> Optional[sqlite3.Row]:
+    """The run this video's frames are read from, or None.
+
+    A run with no frames is never it. Older versions left such rows behind, live,
+    when an extraction died or found nothing, and the newest one answered for
+    the clip: asking for the same settings again looked like nothing to do.
+    """
     return conn.execute(
-        "SELECT * FROM keyframe_runs WHERE video_id = ? AND superseded_at IS NULL "
+        "SELECT * FROM keyframe_runs WHERE video_id = ? AND published = 1 "
+        "AND superseded_at IS NULL AND id IN (SELECT run_id FROM keyframes) "
         "ORDER BY id DESC LIMIT 1",
         (video_id,),
     ).fetchone()
@@ -1571,6 +2065,70 @@ def save_shot_metrics(
         (video_id, shot_count, cuts_per_minute, avg_shot_sec, audio_bpm, audio_energy),
     )
     conn.commit()
+
+
+def save_audio_loudness(
+    conn: sqlite3.Connection,
+    video_id: str,
+    integrated_lufs: Optional[float] = None,
+    lra_lu: Optional[float] = None,
+    sample_peak_dbfs: Optional[float] = None,
+    true_peak_dbtp: Optional[float] = None,
+) -> None:
+    """Insert or replace the measured programme loudness for a video."""
+    conn.execute(
+        """INSERT OR REPLACE INTO audio_loudness
+           (video_id, integrated_lufs, lra_lu, sample_peak_dbfs, true_peak_dbtp)
+           VALUES (?,?,?,?,?)""",
+        (video_id, integrated_lufs, lra_lu, sample_peak_dbfs, true_peak_dbtp),
+    )
+    conn.commit()
+
+
+def get_audio_loudness(conn: sqlite3.Connection, video_id: str) -> Optional[sqlite3.Row]:
+    cur = conn.execute("SELECT * FROM audio_loudness WHERE video_id = ?", (video_id,))
+    return cur.fetchone()
+
+
+def save_audio_clap(
+    conn: sqlite3.Connection,
+    video_id: str,
+    windows: List[Tuple[int, float, float, bytes]],
+    mean_emb: Optional[bytes],
+    model: str,
+    revision: str,
+    variant: str,
+    dim: int,
+    window_s: float,
+    hop_s: float,
+    duration_s: Optional[float] = None,
+) -> int:
+    """Replace this clip's CLAP index (meta row + every window) in one transaction.
+
+    Replace, not append: a re-index with another variant or a re-cut file must
+    not leave windows from the old pass behind the same ``video_id``.
+    """
+    with conn:
+        conn.execute("DELETE FROM audio_clap_windows WHERE video_id = ?", (video_id,))
+        conn.executemany(
+            "INSERT INTO audio_clap_windows (video_id, idx, start_s, end_s, emb) "
+            "VALUES (?,?,?,?,?)",
+            [(video_id, int(i), float(s), float(e), sqlite3.Binary(b))
+             for i, s, e, b in windows])
+        conn.execute(
+            """INSERT OR REPLACE INTO audio_clap
+               (video_id, model, revision, variant, dim, window_s, hop_s,
+                n_windows, duration_s, mean_emb)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (video_id, model, revision, variant, int(dim), float(window_s),
+             float(hop_s), len(windows), duration_s,
+             sqlite3.Binary(mean_emb) if mean_emb is not None else None))
+    return len(windows)
+
+
+def get_audio_clap(conn: sqlite3.Connection, video_id: str) -> Optional[sqlite3.Row]:
+    cur = conn.execute("SELECT * FROM audio_clap WHERE video_id = ?", (video_id,))
+    return cur.fetchone()
 
 
 def get_shot_metrics(conn: sqlite3.Connection, video_id: str) -> Optional[sqlite3.Row]:
@@ -1882,7 +2440,17 @@ def save_analysis(
          tags["style_format"], tags["style_pacing"], tags["emotion"],
          tags["content_structure"]),
     )
-    update_video_status(conn, video_id, "analyzed")
+    # Never over an invalid mark. That mark (validity.py) is the only thing
+    # keeping a clip whose media never processed out of every aggregate, and
+    # this used to clear it -- reason included -- for any writer, e.g. an agent
+    # going through `ingest analysis`. The mark is reversible by hand; it must
+    # not be reversible by accident.
+    conn.execute(
+        "UPDATE videos SET status='analyzed', error_message=NULL, "
+        "updated_at=datetime('now') WHERE id=? "
+        "AND COALESCE(status, '') <> 'invalid'",
+        (video_id,),
+    )
     conn.commit()
 
 
@@ -1973,7 +2541,7 @@ def mark_batch_completed(conn: sqlite3.Connection, batch_id: str) -> None:
 
 def db_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
     stats = {}
-    for table in ["videos", "transcripts", "keyframes", "vision_descriptions", "analyses", "audio_events", "shot_metrics", "ocr_captions", "performance", "scores", "batches"]:
+    for table in ["videos", "transcripts", "keyframes", "vision_descriptions", "analyses", "audio_events", "shot_metrics", "audio_loudness", "audio_clap", "audio_clap_windows", "ocr_captions", "performance", "scores", "batches"]:
         cur = conn.execute(f"SELECT COUNT(*) FROM {table}")  # noqa: S608 - table names are hardcoded
         stats[table] = cur.fetchone()[0]
 

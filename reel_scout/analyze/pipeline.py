@@ -118,6 +118,12 @@ def run(urls: List[str], options: Optional[PipelineOptions] = None,
     # Local files → absolute paths so the batch url matches file_path exactly
     # (the skip-download seam keys on url), and so resume is cwd-independent.
     urls = [_normalize_source(u) for u in urls]
+    # A batch holds each URL once, so a repeated line used to stop the whole
+    # queue before its first item.
+    listed = len(urls)
+    urls = list(dict.fromkeys(urls))
+    if len(urls) < listed:
+        print("Skipping %d repeated URL(s)." % (listed - len(urls)))
 
     # Resume or create batch
     if options.resume:
@@ -264,7 +270,23 @@ def _process_single(
 ) -> str:
     # Step 1: Download (skip if already exists)
     existing = db.get_video_by_url(conn, url)
-    if existing and existing["file_path"] and media_paths.exists(existing["file_path"]):
+    if (existing is not None and existing["platform"] == LOCAL_PLATFORM
+            and _is_local_source(url)
+            and existing["platform_id"] != _hash_file(url)):
+        # Same path, different bytes: an edit re-exported over the old file.
+        # Reusing the row would pair the new cut with the old cut's transcript,
+        # frames, analysis and score -- every stage reports "already done".
+        # The content hash is the identity of a local clip, so register anew.
+        print("  Local file changed since %s was analyzed -- treating it as a "
+              "new clip" % existing["id"])
+        existing = None
+        url_is_recut = True
+    else:
+        url_is_recut = False
+    if url_is_recut:
+        print("  Registering local file...")
+        video_id = _register_local_video(conn, url)
+    elif existing and existing["file_path"] and media_paths.exists(existing["file_path"]):
         video_id = existing["id"]
         print("  Skipping download (already exists)")
     elif _is_local_source(url):
@@ -583,8 +605,18 @@ def _process_single(
             try:
                 from ..shots import compute_shot_table
                 print("  Measuring shot rhythm...")
-                table = compute_shot_table(file_path, duration_sec=video["duration_sec"])
+                skip_reasons = []
+                table = compute_shot_table(file_path, duration_sec=video["duration_sec"],
+                                           on_skip=skip_reasons.append)
                 sm, shot_spans = table if table else (None, [])
+                if table is None:
+                    # Used to fall through silently: no cuts/min and no word on
+                    # why, so "never ran" and "ran and failed" looked the same.
+                    # Mirrors the audio half's "Audio rhythm skipped" line.
+                    print("  Shot rhythm skipped: %s" % (
+                        skip_reasons[-1] if skip_reasons
+                        else "no shot table (reason not reported)"),
+                        file=sys.stderr)
                 bpm = energy = None
                 # Audio energy/BPM needs only a decoded WAV (no PANNs model): pure-
                 # stdlib energy + numpy-gated best-effort BPM. Skipped cleanly if
@@ -622,8 +654,10 @@ def _process_single(
                         audio_energy=energy,
                     )
                     if sm:
-                        print("  Shot metrics: %.2f cuts/min, %d shots" % (
-                            sm.cuts_per_minute, sm.shot_count))
+                        print("  Shot metrics: %.2f cuts/min, %d shots%s" % (
+                            sm.cuts_per_minute, sm.shot_count,
+                            (" (%d via dissolve/fade)" % sm.gradual_count)
+                            if getattr(sm, "gradual_count", 0) else ""))
                     # The spans behind that count. Written from the same pass, so
                     # the table and the aggregate cannot describe different clips.
                     if shot_spans:
@@ -631,6 +665,45 @@ def _process_single(
                         print("  Shot table: %d span(s) stored" % n)
             except Exception as e:  # noqa: BLE001 — measured pacing is best-effort
                 print("  Shot metrics skipped: %s" % e, file=sys.stderr)
+
+    # Step 3.55: Programme loudness (BS.1770 via ffmpeg ebur128). ffmpeg only --
+    # no model, no new dependency -- so it runs on every analyze, like the
+    # rhythm half of 3.5. Best-effort: a failure here never stops the run, and
+    # a clip with no audio stream stores nothing rather than a fake -70 LUFS.
+    if db.get_audio_loudness(conn, video_id) is None:
+        try:
+            from ..audio.loudness import NoAudio, measure as measure_loudness
+            try:
+                lm = measure_loudness(file_path)
+            except NoAudio:
+                print("  Loudness skipped: no audio stream")
+            else:
+                db.save_audio_loudness(conn, video_id, **lm)
+                print("  Loudness: %.1f LUFS, LRA %s LU, true peak %s dBTP" % (
+                    lm["integrated_lufs"], lm["lra_lu"], lm["true_peak_dbtp"]))
+        except Exception as e:  # noqa: BLE001 — measured evidence is best-effort
+            print("  Loudness skipped: %s" % e, file=sys.stderr)
+
+    # Step 3.56: CLAP sound-search index (10 s windows, 5 s hop -> 512-d
+    # embeddings, for `search-sound`). Needs the optional `clap` extra and the
+    # model files, so it is skipped with a one-line reason when either is
+    # absent. Best-effort like 3.55: a failure never stops the run.
+    try:
+        from ..audio import clap as _clap
+        _have = db.get_audio_clap(conn, video_id)
+        if _have is None or _have["revision"] != _clap.MODEL_REVISION:
+            _why = _clap.availability()
+            if _why:
+                print("  CLAP index skipped: %s" % _why)
+            else:
+                try:
+                    _ci = _clap.index_video(conn, video_id, file_path)
+                except _clap.NoAudio:
+                    print("  CLAP index skipped: no audio stream")
+                else:
+                    print("  CLAP index: %d window(s) in %.1fs" % (_ci["windows"], _ci["seconds"]))
+    except Exception as e:  # noqa: BLE001 — sound search is best-effort
+        print("  CLAP index skipped: %s" % e, file=sys.stderr)
 
     # Step 3.6: On-screen text (§4F, L3.5). Collect burned-in captions (the VLM's
     # text_in_frame, or a dedicated OCR engine) with timestamps so merge can fold
@@ -651,7 +724,14 @@ def _process_single(
 
     # Step 4: Merge analysis
     existing_analysis = db.get_analysis(conn, video_id)
-    if existing_analysis:
+    # A stored reply that holds no analysis is not "already done", and a score
+    # judged on it is not either.
+    defect = existing_analysis and validity.stored_analysis_defect(existing_analysis)
+    remerged = bool(defect)
+    if defect:
+        print("  Stored analysis is unusable (%s) -- merging again..." % defect)
+        merge_analysis(conn, video_id)
+    elif existing_analysis:
         print("  Skipping analysis (already done)")
         # Retrofit §4E measured metrics into a pre-existing analysis: merge is
         # skipped here, so without this a re-analyzed (pre-§4E) video would store
@@ -673,7 +753,7 @@ def _process_single(
     # Step 5: Scoring (optional)
     if getattr(options, 'score', False):
         existing_score = db.get_score(conn, video_id)
-        if existing_score:
+        if existing_score and not remerged:
             print("  Skipping scoring (already done)")
         else:
             print("  Scoring...")

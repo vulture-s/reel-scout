@@ -4,7 +4,7 @@ import contextlib
 import json
 import os
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .. import config, db, ingest
 from ..export.json_export import export_csv, export_json
@@ -26,6 +26,14 @@ def _enum(section, field) -> Dict[str, Any]:
     return {"type": "string", "enum": list(ingest._ENUMS[(section, field)])}
 
 
+#: Values `videos.platform` can hold: crawl's detect_platform() names plus
+#: 'local' for files analysed from disk (analyze/pipeline.py LOCAL_PLATFORM).
+#: Spelled out rather than imported because importing crawl/pipeline here would
+#: pull in every crawler and the transcriber at tools/list time; test_mcp pins
+#: this tuple to both sources so it cannot drift.
+_PLATFORMS = ("youtube", "instagram", "tiktok", "threads", "twitter", "local")
+
+
 #: Frames returned by `keyframes` when the caller does not say.
 _KEYFRAMES_DEFAULT_MAX = 8
 
@@ -39,7 +47,14 @@ def list_tools() -> List[Dict[str, Any]]:
     return [
         {
             "name": "crawl",
-            "description": "Download short-form videos from YouTube, Instagram, or TikTok",
+            "description": (
+                "Download videos (any length) from YouTube, Instagram, TikTok or "
+                "Threads into the local library WITHOUT analysing them: each ends "
+                "at status 'downloaded' with no transcript. Use it only to stage "
+                "files; to get a transcript or analysis call `analyze` (a few "
+                "links, waits for the result) or `batch_start` (many links, runs "
+                "in the background)."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -51,7 +66,15 @@ def list_tools() -> List[Dict[str, Any]]:
         },
         {
             "name": "analyze",
-            "description": "Full pipeline: download + transcribe + vision analysis + structured merge",
+            "description": (
+                "Full pipeline for a few links, run inside this call: download + "
+                "transcribe + vision analysis + structured merge, returning a "
+                "video_id per link. Blocks until every link is done, so for more "
+                "than a handful of links prefer `batch_start`, which runs in the "
+                "background and survives the conversation. A link already in the "
+                "library is better read with `show_video` than re-analysed. "
+                "Transcript only (no frames): skip_vision=true."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -65,14 +88,36 @@ def list_tools() -> List[Dict[str, Any]]:
         },
         {
             "name": "list_videos",
-            "description": "List analyzed videos with optional filters",
+            "description": (
+                "List videos already in the local library, newest first: video_id, "
+                "platform, title, status, duration_sec, url. Every status is "
+                "included unless you filter — pass status='analyzed' for fully "
+                "analysed clips. This lists rows only; for "
+                "a clip's transcript and analysis call `show_video` with its "
+                "video_id, and for cross-video patterns use `patterns`. An unknown "
+                "status or platform is an error, not an empty list."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "status": {"type": "string"},
-                    "platform": {"type": "string"},
+                    "status": {
+                        "type": "string",
+                        "enum": list(db.VIDEO_STATUSES),
+                        "description": (
+                            "downloaded = file only, no transcript; transcribed = "
+                            "transcript but no merged analysis; analyzed = full "
+                            "analysis; invalid = unusable clip (reason in the row's "
+                            "error message). Omit for all."
+                        ),
+                    },
+                    "platform": {
+                        "type": "string",
+                        "enum": list(_PLATFORMS),
+                        "description": "Source platform; 'local' = a file analysed from disk. Omit for all.",
+                    },
                     "limit": {"type": "integer", "default": 50},
                 },
+                "additionalProperties": False,
             },
         },
         {
@@ -84,7 +129,10 @@ def list_tools() -> List[Dict[str, Any]]:
                 "transcript text, and keyframe descriptions. Timed transcript "
                 "segments are NOT included by default — `has_segments` and "
                 "`segment_count` tell you they exist; pass `include_segments: true` "
-                "only when you need to cut on a timecode."
+                "only when you need to cut on a timecode. `transcript.script_mix` is "
+                "non-null (with a `transcript.warning`) when the stored text mixes "
+                "traditional and simplified Chinese: a keyword search then misses "
+                "whichever half the query is not written in."
             ),
             "inputSchema": {
                 "type": "object",
@@ -391,19 +439,31 @@ def list_tools() -> List[Dict[str, Any]]:
         },
         {
             "name": "inspire",
-            "description": "Generate a fresh content variant (titles/hook/structure) from a high-scoring video",
+            "description": "Generate a fresh content variant (titles/hook/structure) from a high-scoring video. The result's name_check.status is 'passed' or 'failed': failed means the model still dropped or invented a real name after the re-asks -- report it, do not present the variant as clean. name_check.mode is 'strict' when no angle is given (dropped and invented names both fail) or 'angle' when one is (only invented names fail; source names the variant leaves out are listed in name_check.dropped).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "based_on": {"type": "string"},
                     "angle": {"type": "string"},
+                    "name_retries": {"type": "integer", "minimum": 0,
+                                     "description": "Max re-asks on a real-name miss (default INSPIRE_NAME_RETRIES, 2)"},
+                    "zh_convert": {"type": "string", "enum": ["s2twp", "s2tw", "off"],
+                                   "description": "Simplified->Traditional mode for the analysis sent to the LLM"},
                 },
                 "required": ["based_on"],
             },
         },
         {
             "name": "research",
-            "description": "Competitor research: browse the given channels, aggregate niche patterns, return the report data. analyze=true also analyzes each video first (slow); analyze=false skips per-video analysis but still browses the channels (needs network), aggregating from the existing DB.",
+            "description": (
+                "Competitor research across whole channels: browse the given "
+                "channel URLs, aggregate niche patterns, return the report data. "
+                "Use this for 'what works in this niche'; for one channel already "
+                "in the library use `patterns`, and for individual links use "
+                "`analyze`. analyze=true also analyzes each video first (slow); "
+                "analyze=false skips per-video analysis but still browses the "
+                "channels (needs network), aggregating from the existing DB."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -487,6 +547,30 @@ def list_tools() -> List[Dict[str, Any]]:
             },
         },
         {
+            "name": "search_sound",
+            "description": (
+                "Find clips by describing a sound (\"door slam\", \"keyboard "
+                "typing\", \"crowd cheering\"). Ranks the 10 s audio windows "
+                "indexed by CLAP (laion/larger_clap_general) by cosine to the "
+                "query. CLAP reads English only: a Chinese / Japanese / Korean "
+                "query is translated by the configured LLM first, and query_en "
+                "in the result is what was actually searched. Scores rank within "
+                "one query only. Needs the clap extra, the model files, and "
+                "`db backfill-clap` (or analyze) to have indexed clips."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What it sounds like"},
+                    "top": {"type": "integer", "default": 10},
+                    "per_video": {"type": "boolean", "default": False,
+                                  "description": ("One hit per clip, widened over "
+                                                  "adjacent windows scoring nearly as well")},
+                },
+                "required": ["query"],
+            },
+        },
+        {
             "name": "list_annotations",
             "description": (
                 "Every note / group / star in the library, plus the group list. "
@@ -503,10 +587,65 @@ def list_tools() -> List[Dict[str, Any]]:
     ]
 
 
+_PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _source_fingerprint() -> tuple:
+    """(path, mtime_ns, size) of every .py in the package, sorted.
+
+    Cheap enough to take on every call (a stat per file, no reads).
+    """
+    out = []
+    for root, dirs, files in os.walk(_PKG_DIR):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for f in files:
+            if f.endswith(".py"):
+                path = os.path.join(root, f)
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                out.append((os.path.relpath(path, _PKG_DIR), st.st_mtime_ns, st.st_size))
+    return tuple(sorted(out))
+
+
+#: Taken once, when the MCP process imports this module.
+_STARTUP_FINGERPRINT = _source_fingerprint()
+
+
+def _stale_code_error() -> Optional[Dict[str, Any]]:
+    """Refuse to run when the source changed after this process started.
+
+    The MCP server lives as long as the client session, and most handlers
+    import their modules lazily. Pull a new version mid-session and the next
+    call mixes modules loaded at startup with ones read fresh from disk:
+    2026-11-13 `analyze` died with "module 'reel_scout.db' has no attribute
+    'get_audio_loudness'" -- the new pipeline.py, the old db already in memory.
+    The error named a function that plainly exists in the source, which sends
+    you looking for a bug that is not there. Say what actually happened instead.
+    """
+    now = _source_fingerprint()
+    if now == _STARTUP_FINGERPRINT:
+        return None
+    before = {p: (m, s) for p, m, s in _STARTUP_FINGERPRINT}
+    after = {p: (m, s) for p, m, s in now}
+    changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+    shown = ", ".join(changed[:5]) + (" (+%d more)" % (len(changed) - 5) if len(changed) > 5 else "")
+    return _error_result(
+        "reel-scout source changed after this MCP server started (%s). "
+        "Modules already in memory would be mixed with the new files on disk, "
+        "so nothing was run. Restart the client session (e.g. a new Claude Code "
+        "session) to load the new version." % shown
+    )
+
+
 def call_tool(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     handler = _HANDLERS.get(name)
     if handler is None:
         return _error_result("Unknown tool: %s" % name)
+    stale = _stale_code_error()
+    if stale is not None:
+        return stale
     try:
         return handler(arguments)
     except Exception as exc:
@@ -559,11 +698,19 @@ def _tool_crawl(args: Dict[str, Any]) -> Dict[str, Any]:
 
     cookies = args.get("cookies")
     if cookies:
-        os.environ["IG_COOKIES_FILE"] = cookies
+        try:
+            cookies = config.check_cookies_path(cookies)
+        except ValueError as e:
+            return _error_result(str(e))
 
     config.ensure_dirs()
     conn = db.init_db()
     results = []
+    # Scope the override to this call: the MCP server is long-lived, and a
+    # cookies path from one request must not leak into the next one.
+    prev_cookies = os.environ.get("IG_COOKIES_FILE")
+    if cookies:
+        os.environ["IG_COOKIES_FILE"] = cookies
     try:
         for url in urls:
             try:
@@ -597,13 +744,18 @@ def _tool_crawl(args: Dict[str, Any]) -> Dict[str, Any]:
                 results.append({"url": url, "status": "error", "error": str(exc)})
     finally:
         conn.close()
+        if cookies:
+            if prev_cookies is None:
+                os.environ.pop("IG_COOKIES_FILE", None)
+            else:
+                os.environ["IG_COOKIES_FILE"] = prev_cookies
     return _text_result(results)
 
 
 def _tool_analyze(args: Dict[str, Any]) -> Dict[str, Any]:
     from ..analyze.pipeline import PipelineOptions, _process_single
 
-    urls = args.get("urls") or []
+    urls = list(dict.fromkeys(args.get("urls") or []))  # a batch holds each URL once
     if not urls:
         return _error_result("urls is required")
 
@@ -645,7 +797,35 @@ def _tool_analyze(args: Dict[str, Any]) -> Dict[str, Any]:
     return _text_result({"batch_id": batch_id, "items": processed})
 
 
+def _tool_search_sound(args: Dict[str, Any]) -> Dict[str, Any]:
+    from ..audio import clap, clap_search
+
+    query = (args.get("query") or "").strip()
+    if not query:
+        return _error_result("query is required")
+    config.ensure_dirs()
+    conn = db.init_db()
+    try:
+        # The LLM client may print retries; keep them off the JSON-RPC stream.
+        with contextlib.redirect_stdout(sys.stderr):
+            result = clap_search.search(conn, query, top=int(args.get("top", 10)),
+                                        per_video=bool(args.get("per_video", False)))
+    except (clap.ClapUnavailable, clap_search.TranslationFailed) as e:
+        return _error_result(str(e))
+    finally:
+        conn.close()
+    return _text_result(result)
+
+
 def _tool_list_videos(args: Dict[str, Any]) -> Dict[str, Any]:
+    # The schema's enum is advice the client may not enforce; without this check
+    # a misspelt filter ('Analyzed', 'ig') returns [] and reads as "no videos".
+    for key, allowed in (("status", db.VIDEO_STATUSES), ("platform", _PLATFORMS)):
+        value = args.get(key)
+        if value and value not in allowed:
+            return _error_result(
+                "unknown %s %r; expected one of: %s" % (key, value, ", ".join(allowed))
+            )
     config.ensure_dirs()
     conn = db.init_db()
     try:
@@ -766,7 +946,14 @@ def _tool_show_video(args: Dict[str, Any]) -> Dict[str, Any]:
                 # shape as arkiv's get_transcript `has_words` flag.
                 "has_segments": bool(segments),
                 "segment_count": len(segments),
+                # Issue #114: mixed traditional/simplified is recorded at save
+                # time. None when not mixed; otherwise the counts plus a warning
+                # an agent can relay before it keyword-searches text_full.
+                "script_mix": db.parse_script_mix(transcript),
             }
+            warning = db.script_mix_warning(payload["transcript"]["script_mix"])
+            if warning:
+                payload["transcript"]["warning"] = warning
             if include_segments:
                 payload["transcript"]["segments"] = _round_confidences(segments)
         if analysis is not None:
@@ -832,7 +1019,9 @@ def _tool_inspire(args: Dict[str, Any]) -> Dict[str, Any]:
     conn = db.init_db()
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            data = inspire_mod.generate_inspiration(conn, based_on, angle=args.get("angle", ""))
+            data = inspire_mod.generate_inspiration(
+                conn, based_on, angle=args.get("angle", ""),
+                name_retries=args.get("name_retries"), zh_mode=args.get("zh_convert"))
         return _text_result(data)
     finally:
         conn.close()
@@ -1394,6 +1583,10 @@ def _tool_batch_status(args: Dict[str, Any]) -> Dict[str, Any]:
     # write lock for long stretches. A reader on WAL never blocks on a writer.
     conn = db.get_connection(timeout=30)
     try:
+        # Except once: this can be the first call after an update, on a library
+        # that does not have the new columns yet.
+        if conn.execute("SELECT version FROM schema_version").fetchone()[0] < db.SCHEMA_VERSION:
+            db.init_db(conn)
         batch_id = args.get("batch_id")
         row = (db.get_batch(conn, batch_id) if batch_id
                else db.get_latest_batch(conn, source=BATCH_SOURCE))
@@ -1674,6 +1867,7 @@ _HANDLERS = {
     "mark": _tool_mark,
     "analyze": _tool_analyze,
     "list_videos": _tool_list_videos,
+    "search_sound": _tool_search_sound,
     "show_video": _tool_show_video,
     "keyframes": _tool_keyframes,
     "ingest_vision": _tool_ingest_vision,

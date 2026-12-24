@@ -52,7 +52,11 @@ def main(argv: List[str] = None) -> None:
     p_analyze.add_argument("--report-ids", default=None, help=argparse.SUPPRESS)
     p_analyze.add_argument("--skip-vision", action="store_true", help="Skip VLM analysis")
     p_analyze.add_argument("--skip-transcribe", action="store_true", help="Skip transcription")
-    p_analyze.add_argument("--whisper-backend", help="Whisper backend (faster-whisper, whisper-cpp)")
+    p_analyze.add_argument(
+        "--whisper-backend", default=None, choices=config.WHISPER_BACKENDS,
+        help="Whisper backend (default: WHISPER_BACKEND or auto = mlx when "
+             "it can run here, else faster-whisper; mlx = Metal on Apple Silicon, "
+             "needs the mlx extra)")
     p_analyze.add_argument("--vlm-backend", help="VLM backend (omlx, ollama)")
     p_analyze.add_argument("--vlm-model", help="VLM model name")
     p_analyze.add_argument("--keyframe-strategy", help="Keyframe strategy (scene, interval, hybrid)")
@@ -77,7 +81,11 @@ def main(argv: List[str] = None) -> None:
     p_transcribe = sub.add_parser("transcribe", help="Transcribe a local video/audio")
     p_transcribe.add_argument("path", nargs="?", help="Path to video/audio file")
     p_transcribe.add_argument("--pending", action="store_true", help="Transcribe all pending videos")
-    p_transcribe.add_argument("--backend", help="Whisper backend")
+    p_transcribe.add_argument(
+        "--backend", default=None, choices=config.WHISPER_BACKENDS,
+        help="Whisper backend (default: WHISPER_BACKEND or auto = mlx when "
+             "it can run here, else faster-whisper; mlx = Metal on Apple Silicon, "
+             "needs the mlx extra)")
 
     # --- vision ---
     p_vision = sub.add_parser("vision", help="Extract keyframes and describe with VLM")
@@ -188,6 +196,15 @@ def main(argv: List[str] = None) -> None:
                       help="Leave translations whose source text has changed. "
                            "Off by default: a stale one looks exactly like a current one.")
 
+    p_snd = sub.add_parser(
+        "search-sound",
+        help="Find clips by describing a sound (CLAP; Chinese queries are translated to English first)")
+    p_snd.add_argument("query", help='What it sounds like, e.g. "door slam" or "打字聲"')
+    p_snd.add_argument("--top", type=int, default=10, help="How many hits (default 10)")
+    p_snd.add_argument("--per-video", action="store_true",
+                       help="One hit per clip, widened over adjacent windows that score nearly as well")
+    p_snd.add_argument("--json", action="store_true", help="Print the result as JSON")
+
     p_sbdiff = sub.add_parser(
         "storyboard-diff",
         help="Compare an edited storyboard project against the teardown it came from")
@@ -283,6 +300,14 @@ def main(argv: List[str] = None) -> None:
     p_stats.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     p_stats.add_argument("--csv", help="Write long-format CSV to this path")
 
+    p_cov = sub.add_parser(
+        "coverage",
+        help="Per-clip transcript + keyframe coverage, with the largest gap in each")
+    p_cov.add_argument("--channel", help="Scope to one channel (matches videos.uploader substring)")
+    p_cov.add_argument("--limit", type=int, default=20,
+                       help="Show the N worst clips by max gap (0 = all; default 20)")
+    p_cov.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+
     p_patterns = sub.add_parser(
         "patterns",
         help="Per-channel patterns (length, hook/CTA/structure mix, high-vs-low, cadence)")
@@ -298,6 +323,18 @@ def main(argv: List[str] = None) -> None:
         help="Video id or unique prefix to base the variant on")
     p_inspire.add_argument("--angle", default="", help="Optional twist/angle for the variant")
     p_inspire.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
+    p_inspire.add_argument(
+        "--name-retries", type=int, default=None, metavar="N",
+        help="Re-ask the LLM up to N times when its answer drops/renames a real name "
+             "from the analysis (default: INSPIRE_NAME_RETRIES or 2; 0 = check only)")
+    p_inspire.add_argument(
+        "--zh-convert", default=None, choices=["s2twp", "s2tw", "off"],
+        help="Simplified->Traditional conversion of the analysis sent to the LLM "
+             "(default: REEL_SCOUT_ZH_CONVERT or s2twp; needs the zh extra)")
+    p_inspire.add_argument(
+        "--zh-hotwords", default=None, metavar="FILE",
+        help="YAML/JSON 'source: replacement' table applied after OpenCC, longest match "
+             "first (default: REEL_SCOUT_ZH_HOTWORDS)")
 
     p_track = sub.add_parser(
         "track", help="Record your video's real metrics + structural diff vs the top corpus")
@@ -408,6 +445,26 @@ def main(argv: List[str] = None) -> None:
     p_db_shots.add_argument(
         "--limit", type=int, default=0, help="Stop after N clips (0 = all)"
     )
+    p_db_loud = p_db_sub.add_parser(
+        "backfill-loudness",
+        help="Measure programme loudness (LUFS / LRA / true peak) for analyzed clips that have none",
+    )
+    p_db_loud.add_argument(
+        "--dry-run", action="store_true", help="Report what would be measured; write nothing"
+    )
+    p_db_loud.add_argument(
+        "--limit", type=int, default=0, help="Stop after N clips (0 = all)"
+    )
+    p_db_clap = p_db_sub.add_parser(
+        "backfill-clap",
+        help="Build the CLAP sound-search index for analyzed clips that have none (needs the clap extra)",
+    )
+    p_db_clap.add_argument(
+        "--dry-run", action="store_true", help="Report what would be indexed; write nothing"
+    )
+    p_db_clap.add_argument(
+        "--limit", type=int, default=0, help="Stop after N clips (0 = all)"
+    )
     p_db_invalid = p_db_sub.add_parser(
         "check-invalid",
         help="Find stored videos whose media never processed (0 keyframes but a "
@@ -417,6 +474,12 @@ def main(argv: List[str] = None) -> None:
         "--apply", action="store_true",
         help="Mark the listed videos status=invalid. Nothing is ever deleted; "
              "the media, transcript and any scores stay on disk.",
+    )
+
+    p_db_sub.add_parser(
+        "check-llm-residue",
+        help="Report (read-only) analyses stored from an unparseable merge reply "
+             "and scores with NULL or all-0.0 dimensions. Writes nothing.",
     )
 
     # --- config ---
@@ -449,6 +512,7 @@ def main(argv: List[str] = None) -> None:
         "mcp": _cmd_mcp,
         "compare": _cmd_compare,
         "stats": _cmd_stats,
+        "coverage": _cmd_coverage,
         "patterns": _cmd_patterns,
         "inspire": _cmd_inspire,
         "track": _cmd_track,
@@ -460,6 +524,7 @@ def main(argv: List[str] = None) -> None:
         "motion": _cmd_motion,
         "storyboard-diff": _cmd_storyboard_diff,
         "translate": _cmd_translate,
+        "search-sound": _cmd_search_sound,
         "research": _cmd_research,
         "db": _cmd_db,
         "config": _cmd_config,
@@ -525,7 +590,11 @@ def _cmd_browse(args) -> None:
     from .crawl import get_crawler
 
     if args.cookies:
-        os.environ["IG_COOKIES_FILE"] = args.cookies
+        try:
+            os.environ["IG_COOKIES_FILE"] = config.check_cookies_path(args.cookies)
+        except ValueError as e:
+            print(f"Error: {e}")
+            return
 
     try:
         crawler = get_crawler(args.url)
@@ -562,16 +631,21 @@ def _cmd_browse(args) -> None:
     print(f"\nTip: pipe URLs to crawl with: reel-scout browse {args.url} --urls-only | reel-scout crawl --file -")
 
 
-def _cmd_crawl(args) -> None:
+def _cmd_crawl(args) -> int:
+    """Non-zero when anything asked for did not land, the rule `analyze` follows."""
     from . import db
     from .crawl import get_crawler
 
     if args.channel and args.playlist:
         print("Error: use --channel or --playlist, not both.")
-        return
+        return 1
 
     if args.cookies:
-        os.environ["IG_COOKIES_FILE"] = args.cookies
+        try:
+            os.environ["IG_COOKIES_FILE"] = config.check_cookies_path(args.cookies)
+        except ValueError as e:
+            print(f"Error: {e}")
+            return 1
 
     urls = _collect_urls(args)
 
@@ -583,13 +657,13 @@ def _cmd_crawl(args) -> None:
             )
         except ValueError as e:
             print("Error: {}".format(e))
-            return
+            return 1
         except Exception as e:
             print("Error listing {}: {}".format(listing, e))
-            return
+            return 1
         if not found:
             print("No videos found at {}".format(listing))
-            return
+            return 1
         print("Found {} videos at {}".format(len(found), listing))
         urls.extend(found)
 
@@ -598,11 +672,12 @@ def _cmd_crawl(args) -> None:
             "No URLs provided. Use: reel-scout crawl <url>, --file urls.txt, "
             "--channel <url>, or --playlist <url>"
         )
-        return
+        return 1
 
     config.ensure_dirs()
     conn = db.init_db()
 
+    failed = 0
     for i, url in enumerate(urls):
         print(f"[{i+1}/{len(urls)}] {url}")
         try:
@@ -623,9 +698,14 @@ def _cmd_crawl(args) -> None:
             db.save_crawl_extras(conn, vid, meta)
             print(f"  OK: {meta.title[:60]} ({meta.duration_sec:.0f}s) -> {vid}")
         except Exception as e:
+            failed += 1
             print(f"  Error: {e}")
 
     conn.close()
+    if failed:
+        print(f"{failed}/{len(urls)} failed.")
+        return 1
+    return 0
 
 
 def _cmd_analyze(args):
@@ -780,6 +860,43 @@ def _cmd_translate(args) -> None:
         # Worth naming: the source text moved under a translation that was
         # already there, and nothing else would have said so.
         print("  refreshed = the original had changed since it was translated")
+
+
+def _fmt_secs(s: float) -> str:
+    s = int(round(s))
+    return "%d:%02d" % (s // 60, s % 60)
+
+
+def _cmd_search_sound(args) -> None:
+    import json as _json
+
+    from . import db
+    from .audio import clap, clap_search
+
+    conn = db.init_db()
+    try:
+        r = clap_search.search(conn, args.query, top=args.top, per_video=args.per_video)
+    except (clap.ClapUnavailable, clap_search.TranslationFailed, ValueError) as e:
+        print(str(e), file=sys.stderr)
+        sys.exit(2)
+    finally:
+        conn.close()
+    if args.json:
+        print(_json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    if r["translated"]:
+        print("query: %s  ->  searched as: %s" % (r["query"], r["query_en"]))
+    else:
+        print("query: %s" % r["query"])
+    if not r["indexed_windows"]:
+        print("  no clips are indexed yet — run `reel-scout db backfill-clap`")
+        return
+    print("  %d window(s) across %d clip(s) searched"
+          % (r["indexed_windows"], r["indexed_videos"]))
+    for i, h in enumerate(r["results"], 1):
+        print("  %2d. %.3f  %s  %s-%s  %s" % (
+            i, h["score"], h["video_id"][:12], _fmt_secs(h["start_s"]),
+            _fmt_secs(h["end_s"]), (h.get("title") or "")[:60]))
 
 
 def _cmd_storyboard_diff(args) -> None:
@@ -1032,6 +1149,9 @@ def _cmd_show(args) -> None:
     words = (transcript["text_full"] or "").strip() if transcript else ""
     if words:
         print(f"\n--- Transcript ({transcript['language']}) ---")
+        mix_warning = db.script_mix_warning(db.parse_script_mix(transcript))
+        if mix_warning:
+            print(f"⚠️  {mix_warning}")
         print(words[:500])
     else:
         print("\n--- Transcript ---")
@@ -1124,9 +1244,16 @@ def _cmd_show(args) -> None:
     if score:
         src = score["model_used"] or "(unknown)"
         print(f"\n--- Score ({src}) ---")
-        print(f"  Overall: {score['overall']:.2f}   Hook: {score['hook_strength']:.1f}   "
-              f"Visual: {score['visual_storytelling']:.1f}   "
-              f"Pacing: {score['pacing']:.1f}   Structure: {score['structure']:.1f}")
+        # A NULL dimension prints as "—", never as 0: rows written before the
+        # scorer refused partial replies can be missing a column, and this line
+        # used to raise TypeError on them (`format(None, ".2f")`).
+        def _s(v, spec):
+            return "—" if v is None else format(v, spec)
+        print(f"  Overall: {_s(score['overall'], '.2f')}   "
+              f"Hook: {_s(score['hook_strength'], '.1f')}   "
+              f"Visual: {_s(score['visual_storytelling'], '.1f')}   "
+              f"Pacing: {_s(score['pacing'], '.1f')}   "
+              f"Structure: {_s(score['structure'], '.1f')}")
         if score["reasoning"]:
             print(f"  {score['reasoning']}")
 
@@ -1165,7 +1292,7 @@ def _cmd_view(args) -> None:
     viewer.serve(host=args.host, port=args.port, open_browser=args.open_browser)
 
 
-def _cmd_export(args) -> None:
+def _cmd_export(args) -> Optional[int]:
     from . import db
     from .export.json_export import export_csv, export_html, export_json
 
@@ -1184,7 +1311,7 @@ def _cmd_export(args) -> None:
             if video_id is None:
                 print(f"Video not found: {args.video}")
                 conn.close()
-                return
+                return 1
         count = export_skeleton(conn, args.output, video_id=video_id)
         print(f"Wrote {count} skeleton JSON file(s) to {args.output}/")
     elif args.format == "storyboard":
@@ -1196,7 +1323,7 @@ def _cmd_export(args) -> None:
             if video_id is None:
                 print(f"Video not found: {args.video}")
                 conn.close()
-                return
+                return 1
         count = export_storyboard(conn, args.output, video_id=video_id)
         print(f"Wrote {count} storyboard project(s) to {args.output}/")
         if count:
@@ -1213,7 +1340,7 @@ def _cmd_export(args) -> None:
             if video_id is None:
                 print(f"Video not found: {args.video}")
                 conn.close()
-                return
+                return 1
         path = export_html(conn, args.output, video_id=video_id)
         print(f"Wrote self-contained viewer to {path}")
     elif args.format == "bundle":
@@ -1225,7 +1352,7 @@ def _cmd_export(args) -> None:
             if vid is None:
                 print(f"Video not found: {args.video}")
                 conn.close()
-                return
+                return 1
             ids = [vid]
         summary = build_bundle(conn, args.output, video_ids=ids,
                                cjk_ttf=args.cjk_font,
@@ -1238,11 +1365,18 @@ def _cmd_export(args) -> None:
         print("Wrote %d self-contained reel(s) + index.html to %s/ (%.1f MB total)"
               % (len(summary["written"]), summary["out_dir"],
                  summary["total_bytes"] / 1048576.0))
+        # A reel that was asked for and skipped is a failure, not a smaller
+        # success: `batch` reads only this exit code, and 0 here recorded a
+        # folder holding nothing but "Nothing bundled" as a finished bundle.
+        if summary["skipped"] and (ids is not None or not summary["written"]):
+            conn.close()
+            return 1
 
     conn.close()
+    return None
 
 
-def _cmd_score(args) -> None:
+def _cmd_score(args) -> Optional[int]:
     from . import db
     from .scorer import score_video
 
@@ -1253,7 +1387,7 @@ def _cmd_score(args) -> None:
     if not video:
         print(f"Video not found: {args.video_id}")
         conn.close()
-        return
+        return 1
 
     existing = db.get_score(conn, args.video_id)
     if existing:
@@ -1277,9 +1411,15 @@ def _cmd_score(args) -> None:
         print(f"  Structure:  {score.structure:.1f}")
         print(f"  Reasoning:  {score.reasoning}")
     except ValueError as e:
+        # Includes json.JSONDecodeError from an unparseable model reply. Exit
+        # non-zero: `batch` retries and reports on this code alone, and a 0
+        # here was read as "scored" while nothing was written.
         print(f"Error: {e}")
+        conn.close()
+        return 1
 
     conn.close()
+    return None
 
 
 def _cmd_ingest(args) -> None:
@@ -1633,6 +1773,22 @@ def _cmd_stats(args) -> None:
         conn.close()
 
 
+def _cmd_coverage(args) -> None:
+    from . import coverage as coverage_mod, db
+
+    config.ensure_dirs()
+    conn = db.init_db()
+    try:
+        rows = coverage_mod.compute(conn, channel=args.channel,
+                                    limit=args.limit or None)
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+        else:
+            print(coverage_mod.format_rows(rows))
+    finally:
+        conn.close()
+
+
 def _cmd_track(args) -> None:
     from . import db, track as track_mod
 
@@ -1853,19 +2009,27 @@ def _cmd_mark(args) -> Optional[int]:
         conn.close()
 
 
-def _cmd_inspire(args) -> None:
+def _cmd_inspire(args) -> Optional[int]:
     from . import db, inspire as inspire_mod
 
     config.ensure_dirs()
     conn = db.init_db()
     try:
-        result = inspire_mod.generate_inspiration(conn, args.based_on, angle=args.angle)
+        result = inspire_mod.generate_inspiration(
+            conn, args.based_on, angle=args.angle, name_retries=args.name_retries,
+            zh_mode=args.zh_convert, zh_hotwords=args.zh_hotwords)
         if args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             print(inspire_mod.format_inspiration(result))
     finally:
         conn.close()
+    # Third state: the answer is printed, but a failed real-name check is not
+    # success -- say so on stderr and in the exit code.
+    if (result.get("name_check") or {}).get("status") == "failed":
+        print("warning: %s" % result.get("warning", "real-name check failed"), file=sys.stderr)
+        return 3
+    return None
 
 
 def _cmd_patterns(args) -> None:
@@ -1989,6 +2153,48 @@ def _cmd_db(args):
         if args.dry_run:
             print("  nothing written — re-run without --dry-run to apply")
 
+    elif args.db_command == "backfill-loudness":
+        from .backfill_loudness import backfill as backfill_loudness
+
+        config.ensure_dirs()
+        conn = db.init_db()
+        try:
+            r = backfill_loudness(conn, dry_run=args.dry_run, limit=args.limit or None,
+                                  progress=True)
+        finally:
+            conn.close()
+        print("clips without a loudness measurement: %d" % r["candidates"])
+        print("  %s %d, skipped %d (media gone), %d without audio, failed %d"
+              % ("would measure" if args.dry_run else "measured",
+                 r["filled"], r["skipped_no_media"], r["no_audio"], r["failed"]))
+        if args.dry_run:
+            print("  nothing written — re-run without --dry-run to apply")
+
+    elif args.db_command == "backfill-clap":
+        from .audio.clap import ClapUnavailable
+        from .backfill_clap import backfill as backfill_clap
+
+        config.ensure_dirs()
+        conn = db.init_db()
+        try:
+            r = backfill_clap(conn, dry_run=args.dry_run, limit=args.limit or None,
+                              progress=True)
+        except ClapUnavailable as e:
+            print(str(e), file=sys.stderr)
+            sys.exit(2)
+        finally:
+            conn.close()
+        print("clips without a CLAP index: %d" % r["candidates"])
+        print("  %s %d, skipped %d (media gone), %d without audio, failed %d"
+              % ("would index" if args.dry_run else "indexed",
+                 r["filled"], r["skipped_no_media"], r["no_audio"], r["failed"]))
+        if not args.dry_run and r["filled"]:
+            print("  %d window(s), %.1fs of audio in %.1fs (%.2fs per clip)"
+                  % (r["windows"], r["audio_seconds"], r["seconds"],
+                     r["seconds"] / r["filled"]))
+        if args.dry_run:
+            print("  nothing written — re-run without --dry-run to apply")
+
     elif args.db_command == "check-invalid":
         from . import validity
 
@@ -2030,20 +2236,100 @@ def _cmd_db(args):
         finally:
             conn.close()
 
+    elif args.db_command == "check-llm-residue":
+        _db_check_llm_residue()
+
     else:
         print("Use: reel-scout db "
-              "{stats|reset|migrate|normalize-paths|backfill-text|check-invalid|backfill-shots|health}")
+              "{stats|reset|migrate|normalize-paths|backfill-text|check-invalid|"
+              "check-llm-residue|backfill-shots|health}")
+
+
+def _db_check_llm_residue() -> None:
+    """Report rows the pre-#185 producers may have fabricated. Never writes.
+
+    The connection is opened ``mode=ro`` rather than through `db.init_db`, which
+    would run migrations and create a missing file -- an audit that can change
+    the thing it audits is not an audit.
+    """
+    import sqlite3
+
+    from . import validity
+
+    path = os.path.abspath(config.DB_PATH)
+    if not os.path.exists(path):
+        print("No database at %s (check the cwd or REEL_SCOUT_DATA)." % path,
+              file=sys.stderr)
+        sys.exit(2)
+    conn = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = validity.scan_llm_residue(conn)
+    finally:
+        conn.close()
+
+    def _fmt(v):
+        return "NULL" if v is None else "%g" % v
+
+    def _title(h):
+        return h["title"] or "—"
+
+    print("Database: %s (opened read-only)\n" % path)
+
+    bad = r["bad_analyses"]
+    print("[1] analyses stored from an unusable merge reply: %d" % len(bad))
+    for h in bad:
+        print("  %s  [%s]  status=%s  %d chars  %s"
+              % (h["id"], h["platform_id"], h["status"], h["full_json_chars"],
+                 h["reason"]))
+        print("      title: %s   scored: %s (overall %s)"
+              % (_title(h), "yes" if h["scored"] else "no", _fmt(h["overall"])))
+
+    nulls = r["null_scores"]
+    print("\n[2] scores with a NULL dimension: %d" % len(nulls))
+    for h in nulls:
+        print("  %s  [%s]  missing=%s  model=%s  title: %s"
+              % (h["id"], h["platform_id"], ",".join(h["missing"]),
+                 h["model_used"] or "—", _title(h)))
+
+    zeros = r["all_zero_scores"]
+    print("\n[3] scores with all four dimensions exactly 0.0 (suspect, "
+          "not proof): %d" % len(zeros))
+    for h in zeros:
+        print("  %s  [%s]  overall=%s  status=%s  model=%s  title: %s"
+              % (h["id"], h["platform_id"], _fmt(h["overall"]), h["status"],
+                 h["model_used"] or "—", _title(h)))
+
+    print("\nReported only; nothing was written. [1] is permanent until removed: "
+          "the pipeline skips merge for a video that already has an analysis row. "
+          "[3] can be a genuinely bad clip -- read the stored reasoning before "
+          "deciding.")
 
 
 def _probe_cmd(cmd, timeout=5):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
         if r.returncode == 0:
             first = (r.stdout.strip().split("\n") or [""])[0]
             return True, first or "ok"
         return False, "exit %d" % r.returncode
     except Exception as e:  # noqa: BLE001
         return False, str(e)
+
+
+def _health_url(backend, base_url):
+    """The URL that proves a backend is up, not just its base URL.
+
+    omlx-style servers are OpenAI-compatible: the base ends in ``/v1`` and only
+    the routes under it answer. Some (the mlx-vision server on :8010) return 404
+    for the bare ``/v1``, which made `config check` -- and therefore `batch`,
+    which reads the same check -- call a running, model-loaded VLM unreachable
+    and refuse to analyze anything. ``/v1/models`` is the route every
+    OpenAI-compatible server serves.
+    """
+    if backend == "omlx":
+        return base_url.rstrip("/") + "/models"
+    return base_url
 
 
 def _probe_http(url, timeout=3):
@@ -2076,15 +2362,48 @@ def _run_config_checks():
     # yt-dlp: probe the SAME binary the crawlers use, not a hardcoded "yt-dlp".
     checks.append(("yt-dlp", *_probe_cmd(list(ytdlp.base_cmd()) + ["--version"])))
 
-    if config.WHISPER_BACKEND == "faster-whisper":
+    whisper_backend = config.WHISPER_BACKEND
+    auto = whisper_backend == "auto"
+    if auto:
+        from .transcribe import resolve_auto_backend
+        whisper_backend = resolve_auto_backend()
+    if auto and whisper_backend == "faster-whisper":
+        from .transcribe import mlx_unavailable_reason
+        ok = _probe_import("faster_whisper")
+        checks.append(("whisper", ok, "auto -> faster-whisper %s (mlx: %s)"
+                       % ("installed" if ok else "NOT installed", mlx_unavailable_reason())))
+    elif whisper_backend == "mlx":
+        from .transcribe import mlx_unavailable_reason
+        reason = mlx_unavailable_reason()
+        if reason is None:
+            checks.append(("whisper", True, "%smlx-whisper installed (Metal)"
+                           % ("auto -> " if auto else "")))
+        else:
+            # get_transcriber falls back to faster-whisper here, so report that path too.
+            fw = _probe_import("faster_whisper")
+            checks.append(("whisper", fw, "mlx unavailable (%s); fallback faster-whisper %s"
+                           % (reason, "installed" if fw else "NOT installed")))
+    elif whisper_backend == "faster-whisper":
         ok = _probe_import("faster_whisper")
         checks.append(("whisper", ok, "faster-whisper %s" % ("installed" if ok else "NOT installed")))
     else:
         ok, _ = _probe_cmd(["whisper", "--help"])
         checks.append(("whisper", ok, "whisper.cpp %s" % ("found" if ok else "NOT found")))
 
+    # Whisper (either engine) writes Chinese in Simplified more often than not;
+    # save_transcript converts it with OpenCC, and without the zh extra stores it
+    # as received. Measured 2026-10-20: mlx large-v3 drifted into Simplified for
+    # 31% of one Taiwanese clip despite the Traditional seed prompt.
+    if str(config.ZH_CONVERT).strip().lower() != "off":
+        ok = _probe_import("opencc")
+        checks.append(("zh convert", ok,
+                       "%s, opencc %s" % (config.ZH_CONVERT, "installed" if ok else
+                                          "NOT installed — Simplified transcripts are stored "
+                                          "as received (pip install \"reel-scout[zh]\")")))
+
     vlm_url = config.OMLX_BASE_URL if config.VLM_BACKEND == "omlx" else config.OLLAMA_BASE_URL
-    checks.append(("VLM (%s)" % config.VLM_BACKEND, *_probe_http(vlm_url)))
+    checks.append(("VLM (%s)" % config.VLM_BACKEND,
+                   *_probe_http(_health_url(config.VLM_BACKEND, vlm_url))))
 
     # LLM reachability keyed off LLM_BACKEND (previously never checked as such).
     llm_url = {
@@ -2093,7 +2412,8 @@ def _run_config_checks():
         "openclaw": config.OPENCLAW_BASE_URL,
     }.get(config.LLM_BACKEND)
     if llm_url:
-        checks.append(("LLM (%s)" % config.LLM_BACKEND, *_probe_http(llm_url)))
+        checks.append(("LLM (%s)" % config.LLM_BACKEND,
+                       *_probe_http(_health_url(config.LLM_BACKEND, llm_url))))
     else:
         checks.append(("LLM (%s)" % config.LLM_BACKEND, False, "unknown backend"))
 
@@ -2106,9 +2426,9 @@ def _run_config_checks():
         tok = "token set" if config.PYANNOTE_AUTH_TOKEN else "TOKEN MISSING"
         checks.append(("diarize", ok and bool(config.PYANNOTE_AUTH_TOKEN),
                        "pyannote.audio %s, %s" % ("installed" if ok else "NOT installed", tok)))
-    if config.IG_COOKIES_FILE:
+    if config.ig_cookies_file():
         ok = _probe_import("instaloader")
-        cookies_ok = os.path.exists(config.IG_COOKIES_FILE)
+        cookies_ok = os.path.exists(config.ig_cookies_file())
         checks.append(("instagram", ok and cookies_ok,
                        "instaloader %s, cookies %s" % (
                            "installed" if ok else "NOT installed",

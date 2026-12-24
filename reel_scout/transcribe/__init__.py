@@ -8,9 +8,47 @@ from .base import BaseTranscriber, TranscriptResult
 from .. import config
 
 # Preferred subtitle languages, in priority order, for 招① (subtitle-first).
-# Only consulted as a tie-break between *original* tracks; a video normally has
-# exactly one, so this rarely decides anything.
-_SUB_LANG_PREFIXES = ("en", "zh")
+# Only consulted as a tie-break between *original* tracks. It used to be
+# ("en", "zh"), and that is how three 2026-10-02 clips (壽司／紅眼／Snaplab)
+# ended up with English transcripts: the creator had uploaded an English
+# *translation* under a plain ``en``/``en-US`` code -- a shape
+# `is_translated_track` cannot see -- next to the ``zh``/``zh-TW`` original, and
+# English won the tie-break. Chinese first now; within Chinese see
+# `zh_track_rank`.
+_SUB_LANG_PREFIXES = ("zh", "en")
+
+#: Chinese caption codes in preference order. Traditional first, because that is
+#: what this corpus is read in -- and a native Traditional track is the cheapest
+#: way to get there: the conversion happens at the source (the creator or the
+#: platform wrote it), so nothing downstream needs opencc. Simplified codes rank
+#: last but are *kept* as a candidate: for a Simplified-language creator the
+#: Simplified track is the faithful one, and turning it into Traditional would be
+#: a presentation choice, not a correction.
+_ZH_PREFERENCE = ("zh-hant", "zh-tw", "zh-hk", "zh")
+_ZH_HANS_TAGS = {"hans", "cn", "sg", "my"}
+
+
+def zh_track_rank(code: str) -> int:
+    """Sort key for Chinese caption codes; lower is better.
+
+    ``zh-Hant`` < ``zh-TW`` < ``zh-HK`` < bare ``zh`` < any other Chinese code
+    (``zh-MO``, ``zh-Hant-TW``) < Simplified (``zh-Hans``, ``zh-CN``) <
+    non-Chinese. yt-dlp's ``-orig`` marker is ignored: ``zh-Hant-orig`` ranks as
+    ``zh-Hant``. Whether a track is uploaded or auto-generated is *not* decided
+    here -- that is a separate, earlier axis (see
+    `reel_scout.crawl.youtube.choose_caption_track`).
+    """
+    c = code.lower()
+    if c.endswith("-orig"):
+        c = c[:-5]
+    if c in _ZH_PREFERENCE:
+        return _ZH_PREFERENCE.index(c)
+    parts = c.split("-")
+    if parts[0] != "zh":
+        return len(_ZH_PREFERENCE) + 2
+    if set(parts[1:]) & _ZH_HANS_TAGS:
+        return len(_ZH_PREFERENCE) + 1
+    return len(_ZH_PREFERENCE)
 
 
 def _subtag_is_language(subtag: str) -> bool:
@@ -91,15 +129,68 @@ def find_subtitle(video_path: str) -> Optional[str]:
         )
         return None
 
+    zh = [(zh_track_rank(lang), lang, c) for lang, c in originals
+          if lang.lower().split("-")[0] == "zh"]
+    if zh:
+        return min(zh)[2]
     for prefix in _SUB_LANG_PREFIXES:
         for lang, c in originals:
-            if lang.lower().startswith(prefix):
+            if lang.lower().split("-")[0] == prefix:
                 return c
     return originals[0][1]
 
 
+def mlx_unavailable_reason() -> Optional[str]:
+    """Why the mlx backend cannot run here, or None when it can.
+
+    Apple Silicon (Darwin/arm64) *and* an importable ``mlx_whisper``. The import
+    is real, not `find_spec`: a half-installed mlx (wheel present, Metal library
+    missing) passes `find_spec` and then dies at the first transcription.
+    """
+    import platform
+
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return "not Apple Silicon (%s/%s)" % (platform.system(), platform.machine())
+    try:
+        import mlx_whisper  # noqa: F401
+    except Exception as exc:                                   # noqa: BLE001
+        return "mlx-whisper not importable (%s: %s)" % (type(exc).__name__, exc)
+    return None
+
+
+_auto_note_shown = False
+
+
+def resolve_auto_backend() -> str:
+    """What ``WHISPER_BACKEND=auto`` runs here: ``mlx`` or ``faster-whisper``."""
+    return "mlx" if mlx_unavailable_reason() is None else "faster-whisper"
+
+
 def get_transcriber(backend: Optional[str] = None) -> BaseTranscriber:
+    global _auto_note_shown
     backend = backend or config.WHISPER_BACKEND
+    if backend == "auto":
+        backend = resolve_auto_backend()
+        reason = mlx_unavailable_reason() if backend != "mlx" else None
+        # `auto` promised nothing, so off Apple Silicon this is silent. On Apple
+        # Silicon without a working mlx the user is on the CPU path that is ~10x
+        # slower -- say so once per process, not once per video.
+        if reason and not reason.startswith("not Apple Silicon") and not _auto_note_shown:
+            _auto_note_shown = True
+            from ..utils.stderr import warn
+            warn("  note: WHISPER_BACKEND=auto using faster-whisper (CPU) — %s; "
+                 "pip install 'reel-scout[mlx]' for Metal" % reason)
+    if backend == "mlx":
+        reason = mlx_unavailable_reason()
+        if reason is None:
+            from .mlx_whisper import MlxWhisperTranscriber
+            return MlxWhisperTranscriber(model=config.WHISPER_MODEL)
+        # Opt-in that cannot be honored falls back -- loudly, one line -- to the
+        # default engine, so a config shared between a Mac and the PC keeps working.
+        from ..utils.stderr import warn
+        warn("  note: WHISPER_BACKEND=mlx unavailable — %s; falling back to "
+             "faster-whisper (pip install 'reel-scout[mlx]' on Apple Silicon)" % reason)
+        backend = "faster-whisper"
     if backend == "faster-whisper":
         from .faster_whisper import FasterWhisperTranscriber
         return FasterWhisperTranscriber(model=config.WHISPER_MODEL)

@@ -2,6 +2,191 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Dissolves and fades are counted as cuts.** ffmpeg's scene score measures
+  how much more a frame changed than the previous one, so a dissolve -- the
+  same change spread evenly over the fade -- cancels itself out: a 1.5s
+  `xfade=fade` peaked at 0.07 against the 0.3 threshold, and a clip with
+  obvious scene changes measured 0 cuts. The shot pass now splits the same
+  decode into a 16x16 gray side stream (4 fps) and counts a transition where
+  the picture changes across a 1s or 2s window while both sides hold still;
+  pans and zooms never hold still and are not counted. Hard cuts are found
+  exactly as before and win over a gradual detection nearby.
+  `ShotMetrics.gradual_count` says how many cuts were gradual (not stored:
+  the shots table has no column for it). Off with `SHOT_GRADUAL_ENABLED=0`.
+  Existing shot tables are not re-measured.
+- **The shot pass no longer times out on long videos.** Its ffmpeg budget was
+  a flat 180s, so a 15-140 min video's pass timed out and the clip read as "no
+  measured pacing". It is now `max(SHOT_PASS_TIMEOUT_MIN, duration *
+  SHOT_PASS_TIMEOUT_PER_SEC)` (180s, 0.5).
+
+- **MCP server refuses to run on mixed old/new code after a mid-session
+  update.** The server lives as long as the client session and most handlers
+  import their modules lazily, so pulling a new version while it ran made the
+  next call combine modules loaded at startup with files read fresh from disk.
+  `analyze` then died with `module 'reel_scout.db' has no attribute
+  'get_audio_loudness'` -- naming a function that exists in the source, which
+  points the search at a bug that is not there. `call_tool` now compares a
+  stat-only fingerprint of the package's `.py` files with the one taken at
+  startup and, if anything changed, returns an error that names the changed
+  files and says to restart the session. Nothing runs on the mixed code.
+
+### Changed
+
+- **Flash runs: strobe, flash-montage and stop-motion stretches are measured
+  as one beat.** Three or more consecutive shots shorter than `MICRO_SHOT_SEC`
+  (0.2s; `MICRO_RUN_MIN` 3) form a run. The cut detector was right about these
+  clips (one reel changes picture every two frames: 110 cuts in 8.9s), but
+  cuts/min could not tell a strobe from 110 real shots. `measured` now adds
+  `segment_count`, `segments_per_minute`, `micro_shot_ratio` and `flash_runs`,
+  read from the stored shot table (no new schema, no re-detection); the merge
+  prompt gets a "Cut Rhythm" section naming the runs and the score prompt gets
+  the segment figures. `cuts_per_minute` is unchanged. The `KEYFRAME_SHOT_CAP`
+  growth from the previous entry now counts segments: a 23-shot clip with one
+  4-shot strobe gets 21 frames instead of 24, and a stop-motion reel stays at
+  the flat cap instead of spending 30 VLM calls on near-identical frames.
+  Clips without runs pick exactly what they did before. 0.15/0.2/0.25 were
+  compared on the 288-clip library; 0.25 collapsed a genuine flash montage of
+  distinct images to 2 segments.
+- **`style.pacing` is set from the measured cut rate when there is one.** The
+  merge LLM labelled pacing without seeing the shot metrics, and across 220
+  short clips its label did not follow them (84% "medium"; its "slow" clips
+  averaged 56.7 cuts/min against 32.4 for "medium"). That label feeds the
+  `style_pacing` column `patterns`, `track` and `stats` aggregate on. Measured
+  clips are now `slow` below `PACING_SLOW_BELOW_CPM` (8), `fast` from
+  `PACING_FAST_FROM_CPM` (25) — the corpus terciles — and `medium` between; a
+  disagreeing LLM label is kept as `style.pacing_llm`. Unmeasured clips keep
+  the LLM label. The score prompt now states the band and its scale. Existing
+  analyses are relabelled when `analyze` next runs the measured backfill; on
+  the 289-clip library that changes 172 labels.
+- **Fast-cut short clips get one keyframe per shot (`KEYFRAME_SHOT_CAP`,
+  default 30).** The flat short-form cap gave a 36-second, 23-shot montage
+  12 frames, so the VLM saw every other shot and four of its six locations
+  never reached it. When the scene pass finds more cuts than `KEYFRAME_MAX`,
+  the cap grows to cuts + first/last frame, up to `KEYFRAME_SHOT_CAP`. Clips
+  with fewer cuts, long-form, focus windows and an explicit `--keyframe-max`
+  spend exactly what they did before; `KEYFRAME_SHOT_CAP=0` restores the flat
+  cap. Fast-cut clips cost more VLM calls (that clip: 12 → 24), and their
+  scores are not comparable with runs made under the flat cap.
+- **Whisper backend defaults to `auto`: mlx-whisper on Apple Silicon when the
+  `mlx` extra is installed, faster-whisper everywhere else.** On 5 clips with
+  human Chinese subtitles mlx `large-v3` matched faster-whisper `large-v3`
+  (mean CER 9.5% vs 9.4%) at RTF 0.11–0.37 vs 1.17–1.79; `turbo` averaged 10.2%
+  but swung the most per clip, so `WHISPER_MODEL` stays `large-v3`. Set
+  `WHISPER_BACKEND=faster-whisper` to keep the old engine. On Apple Silicon
+  without a working mlx, `auto` says once per run that it is on the CPU path.
+- **`config check` reports the Simplified → Traditional step.** It lists whether
+  opencc is installed whenever `REEL_SCOUT_ZH_CONVERT` is not `off`; without it
+  Simplified transcripts are stored as received. mlx `large-v3` drifted into
+  Simplified for 31% of one Taiwanese clip despite the Traditional seed prompt.
+
+### Fixed
+
+- **A transcript that mixes traditional and simplified now says so after the
+  run ends (#114, schema v22).** The detector's finding was only printed to
+  stderr; it is now stored in `transcripts.script_mix` (JSON
+  `{"trad", "simp", "minority"}`, NULL when not mixed) and surfaced by `show`,
+  MCP `show_video` (`transcript.script_mix` + `transcript.warning`) and
+  `export --format json`. The migration scans existing rows once (writes only
+  the new column; no text is converted).
+- **Scene and motion detection stream ffmpeg's stderr instead of buffering it.**
+  The detection pass held the whole `showinfo` log in memory before parsing
+  (12.2 MB for a 22-minute clip, ~98 MB worst case under the 300s cap); it now
+  reads `pts_time:` stamps line by line through `Popen`. The deadline is a
+  watchdog that kills and reaps ffmpeg, with the same fallback to interval
+  sampling as before.
+
+- **faster-whisper transcripts silently lost speech over music/noise.** The
+  whisper-guard filter dropped any segment with `no_speech_prob > 0.8`; over a
+  music bed faster-whisper reports 0.9–1.0 for confidently decoded speech, and
+  one 177 s explainer lost 20 of 173 segments. Requires `whisper-guard>=0.3.2`,
+  which keeps a ≥5 s window that is dense (≥2 chars/s) and confident
+  (`avg_logprob` > −0.5) — vulture-s/whisper-guard#4.
+- **Silence hallucinations with a low `no_speech_prob` reached the transcript.**
+  Over a noise bed faster-whisper filled 30 s windows with "Thank you." at
+  `no_speech_prob` 0.14–0.75, under every cut. Requires `whisper-guard>=0.3.3`,
+  which drops a ≥10 s decoding window with <1 char/s whatever its metrics —
+  vulture-s/whisper-guard#6.
+- **`[mlx]` extra pins `scipy<1.15` on Python 3.10 / Apple Silicon.** On macOS 27
+  every scipy 1.15.x cp310 wheel fails to load (dyld rejects `_spropack`'s
+  `__thread_bss` section), and mlx-whisper imports `scipy.signal`, so
+  `WHISPER_BACKEND=mlx` crashed at import. 1.13.1 and 1.14.1 load fine.
+
+### Changed
+
+- **`inspire`'s real-name check now depends on the angle.** With an angle the
+  variant is a different video, so a real name from the source may drop out
+  (a photography-angle variant need not mention the source's GEV / ASTRA):
+  only a name-shaped word found in neither the analysis nor the angle fails
+  the answer. Without an angle the check stays strict — a missing name and an
+  invented one both fail. `name_check.mode` says which ran (`angle` /
+  `strict`), `name_check.checks` lists what counted, and in `angle` mode the
+  source names left out are listed under `name_check.dropped` for
+  information only. The re-ask in `angle` mode only mentions invented names.
+
+### Added
+
+- **`mlx` Whisper backend (opt-in, issue #113).** `WHISPER_BACKEND=mlx` /
+  `--whisper-backend mlx` / `transcribe --backend mlx` transcribes with
+  mlx-whisper on Metal (Apple Silicon; `pip install "reel-scout[mlx]"`).
+  faster-whisper is CPU-only on macOS — on an M2 Max a 3h39m video ran at RTF
+  1.22 there vs ~0.04 for mlx `large-v3-turbo`. `WHISPER_MODEL` takes
+  `large-v3` / `large-v3-turbo` or an HF repo id; an unknown short name is an
+  error, not a guessed repo. Same `TranscriptResult` shape, the same
+  whisper-guard probabilities and Traditional seed (now shared as
+  `ZhSeedMixin`), so `save_transcript`'s s2twp conversion applies unchanged;
+  `whisper_model` is stored as `mlx:<repo>` for A/B provenance. Differences:
+  no beam search (greedy + temperature fallback), `vad_filter` approximated by
+  `hallucination_silence_threshold`, `WHISPER_MULTILINGUAL` ignored with a
+  notice. Off Apple Silicon or without the package it falls back to
+  faster-whisper with a one-line stderr notice. The default is unchanged.
+  `--whisper-backend` / `transcribe --backend` now reject unknown names.
+
+- **Simplified transcripts / subtitles are stored as Traditional, original
+  kept (schema v21).** When `save_transcript` receives text with Simplified
+  characters (`scan_script_mix`) or from a `zh-Hans` / `zh-CN` / `zh-SG` caption
+  track, it stores the `zh_convert` result — the same `REEL_SCOUT_ZH_CONVERT`
+  (`s2twp` default / `s2tw`) and `REEL_SCOUT_ZH_HOTWORDS` inspire uses — in
+  `text_full` / `segments_json` (segment `text` only), and the received text in
+  the new `text_full_original` / `segments_json_original`; `zh_conversion`
+  records what was applied (`s2twp`, `s2tw+hotwords`). `off` stores Simplified as
+  received (hotwords included). Without the `zh` extra the text is stored as
+  received with a once-per-run stderr warning; a bad mode / hotword file costs
+  the conversion, never the transcript. Upgrading a v20 database adds the three
+  columns and converts nothing; `db.restore_transcript_originals(conn,
+  video_id=None)` puts received text back. Native Traditional caption tracks are
+  still preferred (`zh_track_rank`); this only handles "what we got was
+  Simplified". Whisper's own Traditional seed prompt (`WHISPER_ZH_SCRIPT`) is
+  unchanged and still the first line of defence for the `faster-whisper` path.
+
+- **`inspire` checks real names and re-asks.** After the model answers, the
+  real names in the analysis (name-shaped Latin words such as `What'Sub`,
+  `DaVinci`, `FX3`, `GEV`, and 《書名號》 titles) are compared with the output.
+  A name that went missing, or a name-shaped word the analysis never mentions
+  (`SubEase`), triggers a re-ask that lists exactly what was wrong — at most
+  `INSPIRE_NAME_RETRIES` times (default 2; `--name-retries`, MCP `name_retries`).
+  The result always carries `name_check.status`: `passed` or `failed`. A failed
+  check is never passed off as success: the JSON says so, the text view prints
+  `!! real-name check FAILED`, and the CLI exits 3 with a stderr warning.
+  Not detected, by design of the shape rule: Title-case-only names (`Subly`)
+  and Chinese personal names.
+- **Configurable source conversion + hotwords.** `REEL_SCOUT_ZH_CONVERT` /
+  `--zh-convert` picks `s2twp` (default), `s2tw` (per character) or `off`.
+  `REEL_SCOUT_ZH_HOTWORDS` / `--zh-hotwords` points at a YAML/JSON
+  `source: replacement` table applied after OpenCC, longest match first, to fix
+  s2twp's phrase swaps (`类型 → 型別`). Example: `docs/zh-hotwords.example.yaml`.
+
+### Changed
+
+- **OpenCC is now the optional `zh` extra** (`pip install "reel-scout[zh]"`),
+  not a core dependency. Its only use is the Simplified → Traditional
+  conversion of the analysis copy `inspire` sends to the LLM. Without it,
+  inspire warns on stderr (with the install command) and sends the analysis
+  unconverted. CI runs the suite both with and without the extra.
+
+## 1.5.0 — 2026-10-12
+
 ### Added
 
 - **The sheet is fluid on desktop instead of a fixed 1240.**
@@ -163,6 +348,47 @@
   `--rule-soft` sits 36/255 away, so the dividers stay unambiguously louder.
 
 ### Fixed
+
+- **The 2026-10-09 audit batch (#181–#195).** Each of these failed silently or
+  wrote wrong data rather than erroring:
+  - `crawl --cookies`, `browse --cookies` and MCP `crawl.cookies` never reached
+    yt-dlp — the cookies path was frozen at import — so the failure then said
+    "need cookies?". It is now resolved at call time. (#181)
+  - `batch` claimed whichever video row appeared during the run, so a row added
+    by another process could be exported under this entry's label; it now claims
+    the id the child reports, and the heartbeat no longer depends on progress. (#182)
+  - The inspector/viewer write endpoints accepted cross-site and DNS-rebound
+    `text/plain` POSTs (delete group, overwrite note, request analysis); they now
+    check Origin, Host and Content-Type. (#183)
+  - Every yt-dlp argv puts `--` before the URL, and a "URL" starting with `-` is
+    refused; `.env` accepts `export ` and inline comments. (#184)
+  - Refused, truncated or out-of-range LLM scores were stored as `0.0` / `16.95`
+    / `NULL`; merge replies with no JSON object were stored as the summary. Both
+    now go through validation and retry, and raise instead of writing. (#185)
+  - PANNs was fed 16 kHz audio while its front end is 32 kHz — speech was heard
+    as animals. Now 32 kHz, and a wrong rate is refused. (#186)
+  - The ffprobe path was derived by replacing `ffmpeg` anywhere in `FFMPEG_BIN`,
+    breaking paths like `/opt/homebrew/Cellar/ffmpeg/…`; only the file name is
+    changed now, and `FFPROBE_BIN` overrides it. (#187)
+  - When every VLM call fails the pipeline stops before merge instead of scoring
+    an empty visual layer that a later retry would never revisit. (#189)
+  - `research` channel/niche averages now exclude `status=invalid`, like
+    `stats`/`patterns`/`health` already did. (#191)
+  - Japanese transcripts were classified as Chinese (kanji ratio) and skipped by
+    translation; kana now decides, and `・`/`ー` no longer count as kana. (#190)
+  - Re-saving a transcript demoted an analysed video to `transcribed`, dropping it
+    from every export; status now only moves forward. (#192)
+  - In storyboard export, hand-corrected shot sizes were overwritten by model
+    labels; supplied labels now win, as in the inspector. (#193)
+  - Rhythm analysis read the whole WAV into memory (~17 GB for a 4-hour file);
+    it streams in chunks with identical output. (#194)
+  - Motion timing honours a non-zero stream start; weights reject inf/overflow;
+    OCR uses `OCR_LANG` (default `chi_tra+eng`) with resolved paths; CSV export
+    neutralises leading `= + - @` and writes UTF-8 with BOM. (#195)
+- **Videos with no audio track no longer crash transcription.** The audio
+  streams are counted first; zero means an empty transcript (model
+  `none:no-audio-stream`) and vision/scoring still run. An unmeasurable count is
+  not treated as silent. (#165)
 
 - **Threads (and Doc-based `batch`) never worked on python.org macOS Python.**
   That installer ships without access to the system CA store until someone runs

@@ -37,8 +37,32 @@ reel-scout skill install       # only if you drive it from Claude — see below
 ```
 
 `ffmpeg` must be on PATH (macOS: `brew install ffmpeg`). `yt-dlp` comes with the
-package. Extras: `whisper` (faster-whisper transcription), `audio` (audio events
-+ BPM), `ocr`, `diarize`, `instagram` — e.g. `pip install "reel-scout[whisper]"`.
+package. Extras: `whisper` (faster-whisper transcription), `mlx` (Metal
+transcription on Apple Silicon — see below), `audio` (audio events
++ BPM), `clap` (text-to-sound search, `search-sound`; model files separate, see
+[`docs/commands.md`](docs/commands.md)), `ocr`, `diarize`, `instagram`, `zh` — e.g. `pip install "reel-scout[whisper]"`.
+`mlx` exists because faster-whisper is CPU-only on macOS: on an M2 Max it ran a
+3h39m video at 1.22× real time, where mlx-whisper `large-v3-turbo` runs ~0.04×.
+The default `WHISPER_BACKEND=auto` uses it whenever it can run — install
+`pip install "reel-scout[whisper,mlx]"` on Apple Silicon — and faster-whisper
+everywhere else. On 5 clips with human Chinese subtitles, mlx `large-v3` matched
+faster-whisper `large-v3` (mean CER 9.5% vs 9.4%) at 4–11× the speed; `turbo` is
+faster still but less even per clip, so the default model stays `large-v3`.
+The model (~2.9 GB for large-v3, ~1.5 GB for turbo) downloads from Hugging Face on
+first use. `WHISPER_BACKEND=faster-whisper` keeps the CPU engine; an explicit
+`WHISPER_BACKEND=mlx` that cannot run falls back to faster-whisper and says so on
+stderr.
+`zh` (OpenCC) converts Simplified Chinese to Traditional at the source, in two
+places: (1) **`inspire`** — the analysis it sends the LLM; (2) **transcripts /
+subtitles** — when a transcript is saved and it contains Simplified characters
+(or its caption track is `zh-Hans` / `zh-CN`), the Traditional version is stored
+and the received text is kept in `transcripts.text_full_original` /
+`segments_json_original` (`zh_conversion` says what was applied;
+`db.restore_transcript_originals` undoes it). `s2twp` by default; set
+`REEL_SCOUT_ZH_CONVERT=s2tw|off` (`off` stores Simplified transcripts as received —
+the right choice for a Simplified-language corpus), and fix individual words with a
+hotword file — see `docs/zh-hotwords.example.yaml`. It never rewrites the model's
+output. Without it, both places warn on stderr and keep the text as-is.
 
 ### Using it from Claude
 

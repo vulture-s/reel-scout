@@ -4,7 +4,7 @@ import json
 import sqlite3
 from typing import Any, Dict, Optional
 
-from .. import config, db
+from .. import config, db, validity
 from ..llm import get_llm
 from . import audio_summary
 
@@ -27,6 +27,9 @@ _MERGE_PROMPT_TEMPLATE = """You are analyzing a short-form video. Based on the t
 
 ## On-screen Text (burned-in captions, L3.5)
 {onscreen_text}
+
+## Cut Rhythm (measured)
+{cut_rhythm}
 
 ## Output Format (JSON only, no markdown)
 {{
@@ -122,6 +125,83 @@ def _measured_from_metrics(sm) -> dict:
     return {k: sm[k] for k in _MEASURED_FIELDS if sm[k] is not None}
 
 
+def _measured(conn: sqlite3.Connection, video_id: str) -> dict:
+    """Shot metrics plus the flash-run view of the stored shot table.
+
+    The shot table partitions the clip, so its last span ends at the clip's
+    duration; nothing else has to be looked up. Clips measured before the
+    table existed simply get no segment fields.
+    """
+    from ..shots import segment_summary
+    measured = _measured_from_metrics(db.get_shot_metrics(conn, video_id))
+    if measured:
+        spans = [(r["start_sec"], r["end_sec"]) for r in db.get_shots(conn, video_id)]
+        if spans:
+            measured.update(segment_summary(spans, spans[-1][1]))
+    return measured
+
+
+def _cut_rhythm_text(measured: dict) -> str:
+    """The merge prompt's view of the measured cut rhythm.
+
+    Keyframes sample a flash run at one or two frames, so without this the
+    model narrates a 0.4-second strobe as an ordinary transition, or misses it.
+    """
+    if not measured:
+        return "(not measured)"
+    lines = []
+    if measured.get("shot_count") is not None:
+        lines.append("- %s shots, %s cuts/min" % (
+            measured["shot_count"], measured.get("cuts_per_minute")))
+    runs = measured.get("flash_runs") or []
+    if runs:
+        lines.append("- flash runs (strobe / flash montage / stop-motion: many "
+                     "sub-%gs shots read as one beat):" % config.MICRO_SHOT_SEC)
+        lines.extend("  - %.1f-%.1fs: %d shots" % (s, e, n) for s, e, n in runs)
+    return "\n".join(lines) or "(not measured)"
+
+
+def pacing_label(cuts_per_minute: Optional[float]) -> Optional[str]:
+    """`fast|medium|slow` for a measured cut rate; None when there is none."""
+    if cuts_per_minute is None:
+        return None
+    if cuts_per_minute < config.PACING_SLOW_BELOW_CPM:
+        return "slow"
+    if cuts_per_minute >= config.PACING_FAST_FROM_CPM:
+        return "fast"
+    return "medium"
+
+
+def apply_measured_pacing(data: Dict[str, Any]) -> bool:
+    """Overwrite `style.pacing` with the label the measured cut rate gives.
+
+    The merge LLM writes `style.pacing` without the measurement in front of it,
+    and what it writes is then mirrored into the `style_pacing` column that
+    `patterns`, `track` and `stats` aggregate on -- `track` tells the user
+    "top performers pace X; yours reads Y" from it. Across 220 clips the LLM
+    label did not follow the cut rate at all (see config.PACING_*), so a
+    measured clip takes the measured label. The LLM's word is kept beside it
+    as `pacing_llm` when the two disagree, rather than thrown away.
+
+    Returns True when `data` changed. No measurement, no change.
+    """
+    label = pacing_label((data.get("measured") or {}).get("cuts_per_minute"))
+    if label is None:
+        return False
+    style = data.get("style")
+    if not isinstance(style, dict):
+        style = {}
+        data["style"] = style
+    if style.get("pacing") == label and style.get("pacing_source") == "measured":
+        return False
+    prior = style.get("pacing")
+    if prior and prior != label and style.get("pacing_source") != "measured":
+        style["pacing_llm"] = prior
+    style["pacing"] = label
+    style["pacing_source"] = "measured"
+    return True
+
+
 def backfill_measured(conn: sqlite3.Connection, video_id: str) -> None:
     """Fold measured metrics into an EXISTING analysis when the merge step is
     skipped (re-analyzing a video whose analysis predates §4E). Without this a
@@ -130,22 +210,31 @@ def backfill_measured(conn: sqlite3.Connection, video_id: str) -> None:
     analysis = db.get_analysis(conn, video_id)
     if analysis is None:
         return
-    measured = _measured_from_metrics(db.get_shot_metrics(conn, video_id))
+    measured = _measured(conn, video_id)
     if not measured:
         return
     try:
         data = json.loads(analysis["full_json"] or "{}")
     except (ValueError, TypeError):
         return
-    if data.get("measured") == measured:
-        return  # already current — don't rewrite
+    if not isinstance(data.get("style"), dict):
+        # Older blobs may carry style only in its own column; start from that so
+        # relabelling pacing does not drop the rest of it.
+        try:
+            data["style"] = json.loads(analysis["style_json"] or "{}")
+        except (ValueError, TypeError):
+            data["style"] = {}
+    changed = data.get("measured") != measured
     data["measured"] = measured
+    changed = apply_measured_pacing(data) or changed
+    if not changed:
+        return  # already current — don't rewrite
     db.save_analysis(
         conn, video_id,
         summary=analysis["summary"] or "",
         topics_json=analysis["topics_json"] or "[]",
         hooks_json=analysis["hooks_json"] or "{}",
-        style_json=analysis["style_json"] or "{}",
+        style_json=json.dumps(data.get("style") or {}, ensure_ascii=False),
         engagement_signals_json=analysis["engagement_signals_json"] or "{}",
         full_json=json.dumps(data, ensure_ascii=False),
     )
@@ -159,7 +248,8 @@ def _parse_merge_json(text: str) -> Dict[str, Any]:
     used to be stored as ``{"summary": <raw reply>, "error": ...}``, and the
     commonest way to get one is a reply cut off at MERGE_MAX_TOKENS before its
     first closing brace: exactly the case the retry exists for, never retried,
-    and then skipped as "already done" on every later run.
+    and then skipped as "already done" on every later run. An object that holds
+    no analysis (`{}`, `{"error": ...}`) went the same way.
     """
     try:
         data = json.loads(text)
@@ -169,9 +259,9 @@ def _parse_merge_json(text: str) -> Dict[str, Any]:
         if not m:
             raise json.JSONDecodeError("no JSON object in reply", text, 0)
         data = json.loads(m.group())
-    if not isinstance(data, dict):
-        raise json.JSONDecodeError(
-            "expected a JSON object, got %s" % type(data).__name__, text, 0)
+    defect = validity.analysis_defect(data)
+    if defect:
+        raise json.JSONDecodeError("no analysis in the reply: %s" % defect, text, 0)
     return data
 
 
@@ -248,6 +338,7 @@ def merge_analysis(
         vision_descriptions=vision_text,
         audio_events=audio_text,
         onscreen_text=onscreen_text,
+        cut_rhythm=_cut_rhythm_text(_measured(conn, video_id)),
     )
 
     llm = get_llm()
@@ -267,7 +358,7 @@ def merge_analysis(
             break
         except json.JSONDecodeError as exc:
             lo = max(0, exc.pos - 60)
-            print("    ! merge JSON unparseable (attempt %d/%d): %s -- near %r"
+            print("    ! merge reply unusable (attempt %d/%d): %s -- near %r"
                   % (attempt, attempts, exc.msg, result_json[lo:exc.pos + 20]))
             if attempt == attempts:
                 raise
@@ -284,9 +375,10 @@ def merge_analysis(
     # §4E: fold measured pacing signals (cuts/min, shot count, audio energy/BPM)
     # into the analysis blob so the scorer reasons on evidence, not LLM vibes.
     # Only present when Step 3.5 measured them; None values are dropped.
-    measured = _measured_from_metrics(db.get_shot_metrics(conn, video_id))
+    measured = _measured(conn, video_id)
     if measured:
         data["measured"] = measured
+        apply_measured_pacing(data)
 
     db.save_analysis(
         conn, video_id,

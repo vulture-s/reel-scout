@@ -47,7 +47,27 @@ pip install "reel-scout[whisper]"   # faster-whisper 轉錄（建議一起裝）
 ```
 
 需要 `ffmpeg` 與 `yt-dlp`（Mac：`brew install ffmpeg yt-dlp`）。
-其他 extras：`audio`（音訊事件 + BPM）、`ocr`、`diarize`、`instagram`。
+其他 extras：`mlx`（見下）、`audio`（音訊事件 + BPM）、`clap`（文字搜音效 `search-sound`；模型檔另放，見 `docs/commands.md`）、`ocr`、`diarize`、`instagram`、`zh`。
+
+`mlx` 用途＝**Apple Silicon 上的 Metal 轉錄**。預設 `WHISPER_BACKEND=auto`：能跑 mlx 就用 mlx，
+否則 faster-whisper。faster-whisper 在 macOS 只能跑 CPU：M2 Max 上一支 3h39m 的片 RTF 1.22。
+在 Apple Silicon 上 `pip install "reel-scout[whisper,mlx]"` 就會改走 Metal。5 支有人工中文字幕的片實測：
+mlx `large-v3` 平均字錯率 9.5%、faster-whisper `large-v3` 9.4%，速度快 4～11 倍；`turbo` 更快，
+但各片表現落差大，所以預設模型維持 `large-v3`。
+模型首次使用時從 Hugging Face 下載（large-v3 ~2.9 GB、turbo ~1.5 GB）。
+要固定用 CPU 引擎就設 `WHISPER_BACKEND=faster-whisper`；明寫 `WHISPER_BACKEND=mlx` 但跑不了時，
+會在 stderr 印一行說明並退回 faster-whisper。
+
+`zh`（OpenCC）用途＝**簡轉繁（源頭轉換，非事後修輸出）**，兩處：
+1. **inspire**：送給 LLM 的分析先轉繁。
+2. **字幕／逐字稿**：寫入 transcript 時，若內容含簡體字（或字幕軌標 `zh-Hans`／`zh-CN`），存入繁體版；
+   **收到的原文保留**在 `transcripts.text_full_original`／`segments_json_original`，`zh_conversion` 記錄套了什麼
+   （`db.restore_transcript_originals` 可還原）。繁中原生字幕本來就優先選（`zh_track_rank`），這裡只處理「最後拿到的是簡體」。
+
+預設 `s2twp`（台灣用詞）；可用 `REEL_SCOUT_ZH_CONVERT=s2tw|off` 或 inspire 的 `--zh-convert` 改（`off` ＝ 簡體逐字稿原樣存，
+簡體語料該用這個），並用熱詞表修正個別錯換
+（`REEL_SCOUT_ZH_HOTWORDS` / `--zh-hotwords`，範例見 `docs/zh-hotwords.example.yaml`，在 OpenCC **之後**套用、最長匹配優先）。
+模型輸出不會被改寫。沒裝時兩處都會在 stderr 警告並附安裝指令，文字原樣保留。
 
 從 clone 開發用：
 

@@ -286,26 +286,36 @@ def _run(cmd: Sequence[str], verbose: bool, timeout: Optional[float] = None) -> 
     indistinguishable from the hang it was added to prevent.
 
     So: a new session, and a kill aimed at the group. `mcp/tools.py`'s
-    `_spawn_worker` already carries the platform split this copies.
+    `_spawn_worker` already carries the platform split this copies. Windows has
+    no group to aim at; there the child goes into a job object instead.
     """
     if verbose:
         print("    $ " + " ".join(cmd))
 
     popen_kw = {}
+    job = None
     if os.name == "nt":  # pragma: no cover - exercised on Windows only
-        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        job = _WindowsJob()
+        popen_kw["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | job.CREATE_SUSPENDED)
     else:
         popen_kw["start_new_session"] = True
 
-    proc = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **popen_kw)
     try:
-        out_bytes, _ = proc.communicate(timeout=timeout)
-        rc = proc.returncode
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
-        out_bytes, _ = proc.communicate()
-        rc = TIMED_OUT
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **popen_kw)
+        if job is not None:  # pragma: no cover - exercised on Windows only
+            job.adopt(proc)
+        try:
+            out_bytes, _ = proc.communicate(timeout=timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            _kill_group(proc, job)
+            out_bytes = _drain(proc)
+            rc = TIMED_OUT
+    finally:
+        if job is not None:  # pragma: no cover - exercised on Windows only
+            job.close()
     if verbose:
         out = (out_bytes or b"").decode("utf-8", errors="replace").strip()
         if out:
@@ -313,7 +323,80 @@ def _run(cmd: Sequence[str], verbose: bool, timeout: Optional[float] = None) -> 
     return rc
 
 
-def _kill_group(proc: "subprocess.Popen") -> None:
+class _WindowsJob(object):  # pragma: no cover - exercised on Windows only
+    """The child and everything it goes on to start, as one thing to kill.
+
+    `taskkill /T` looks like the shorter answer and is not a reliable one: it
+    walks live parent links and kills leaves first, so a parent that answers a
+    dead ffmpeg by starting another leaves that one running (5 tries in 6 when
+    measured), and a process whose parent already exited is never found. Job
+    membership is inherited at creation and ended by a single call.
+
+    The child is started suspended and resumed once it is in the job, so
+    nothing it starts can be born outside. The job does not kill on close: a
+    step that finishes normally is left exactly as before.
+    """
+
+    CREATE_SUSPENDED = 0x00000004
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self._kernel32 = ctypes.WinDLL("kernel32")
+        self._ntdll = ctypes.WinDLL("ntdll")
+        handle = wintypes.HANDLE
+        self._kernel32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        self._kernel32.CreateJobObjectW.restype = handle
+        self._kernel32.AssignProcessToJobObject.argtypes = (handle, handle)
+        self._kernel32.TerminateJobObject.argtypes = (handle, wintypes.UINT)
+        self._kernel32.CloseHandle.argtypes = (handle,)
+        self._ntdll.NtResumeProcess.argtypes = (handle,)
+        self._handle = self._kernel32.CreateJobObjectW(None, None)
+        self._holds_child = False
+
+    def _assign(self, process: int) -> bool:
+        return bool(self._handle
+                    and self._kernel32.AssignProcessToJobObject(self._handle, process))
+
+    def adopt(self, proc: "subprocess.Popen") -> None:
+        """Put the suspended child in the job, then let it run."""
+        process = int(proc._handle)  # type: ignore[attr-defined]
+        self._holds_child = self._assign(process)
+        if self._ntdll.NtResumeProcess(process) != 0:
+            # Still frozen. Fail the step now rather than after its whole budget.
+            proc.kill()
+
+    def kill(self) -> bool:
+        """End every process in the job. False when the child is not in it."""
+        return self._holds_child and bool(
+            self._kernel32.TerminateJobObject(self._handle, 1))
+
+    def close(self) -> None:
+        if self._handle:
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = None
+
+
+#: How long to wait for a killed step's pipe to close on Windows.
+_KILL_GRACE = 10.0
+
+
+def _drain(proc: "subprocess.Popen") -> bytes:
+    """What the killed step had printed.
+
+    Unbounded on POSIX, where the group kill leaves nobody to hold the pipe.
+    Windows may refuse the job object, and then a grandchild can outlive the
+    kill: its output is not worth the rest of the batch.
+    """
+    try:
+        return proc.communicate(timeout=_KILL_GRACE if os.name == "nt" else None)[0]
+    except subprocess.TimeoutExpired:  # pragma: no cover - Windows only
+        proc.poll()
+        return b""
+
+
+def _kill_group(proc: "subprocess.Popen", job: Optional[_WindowsJob] = None) -> None:
     """Take the grandchildren with it, and never take ourselves.
 
     Killing only the child leaves ffmpeg running and still holding the pipe,
@@ -329,7 +412,8 @@ def _kill_group(proc: "subprocess.Popen") -> None:
     is a smaller failure than killing the batch.
     """
     if os.name == "nt":  # pragma: no cover - exercised on Windows only
-        proc.kill()
+        if job is None or not job.kill():
+            proc.kill()
         return
     pgid = _group_to_kill(proc)
     if pgid is None:
@@ -420,15 +504,11 @@ def _discard(path: str) -> None:
 
 def needs_completion(conn, video_id: str) -> bool:
     """True when a video has keyframes but nothing has described them yet."""
-    total = conn.execute(
-        "SELECT COUNT(*) FROM keyframes WHERE video_id = ?", (video_id,)).fetchone()[0]
-    if not total:
-        return False
-    described = conn.execute(
-        """SELECT COUNT(*) FROM vision_descriptions vd
-           JOIN keyframes k ON k.id = vd.keyframe_id WHERE k.video_id = ?""",
-        (video_id,)).fetchone()[0]
-    return described < total
+    from . import db
+
+    # Current frames only: nothing will ever describe one from another run.
+    return (len(db.get_described_keyframe_ids(conn, video_id))
+            < len(db.get_keyframes(conn, video_id)))
 
 
 def has_score(conn, video_id: str) -> bool:
@@ -519,8 +599,19 @@ def run_batch(entries: List[Tuple[str, str]], out_root: str, mode: str,
     # monotonic, not wall clock: an NTP correction must not move the deadline.
     started = time.monotonic()
 
+    used_slugs: Set[str] = set()
     for i, (label, url) in enumerate(entries, 1):
         slug = slugify(label, i, url)
+        # One student, two reels, same label: both slugged to one directory and
+        # the second bundle overwrote the first (IG titles are "Video by
+        # <handle>", so the page filenames collide too) while the manifest
+        # listed both as done. The first keeps the plain name.
+        if slug in used_slugs:
+            base = "%s-%s" % (slug, _url_key(url) or "%02d" % i)
+            slug, n = base, 2
+            while slug in used_slugs:
+                slug, n = "%s-%d" % (base, n), n + 1
+        used_slugs.add(slug)
         # Checked here and nowhere else, matching the cancel contract exactly:
         # half an analysis is worse than one more finished video. Overshoot is
         # therefore bounded by one item, not by the deadline.

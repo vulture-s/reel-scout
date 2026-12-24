@@ -58,9 +58,9 @@ Phase 8  ████████████████████  ✅ 外�
 Phase 9  ████████████████████  ✅ 對外曝光面（2026-10-05）— 官網（Astro / GitHub Pages / GA4）＋ 紙質外殼下沉到三個介面；repo 補上 description 與 homepage
 ```
 
-**目前版本**：**v1.4.2** ｜ **DB schema**：**v20**
+**目前版本**：**v1.5.0** ｜ **DB schema**：**v25**
 
-> schema 階梯：v14 `shots`／v15 `shot_labels`／v16 `translations`／v17 `shot_labels.prompt_hash`／v18 `shot_motion`／v19 `shot_motion.zoom`+`rotation`。
+> schema 階梯：v14 `shots`／v15 `shot_labels`／v16 `translations`／v17 `shot_labels.prompt_hash`／v18 `shot_motion`／v19 `shot_motion.zoom`+`rotation`／v20 `post_meta`／v21 `transcripts.text_full_original`+`segments_json_original`+`zh_conversion`／v22 `transcripts.script_mix`／v23 `audio_loudness`／v24 `audio_clap`+`audio_clap_windows`／v25 `keyframe_runs.published`。
 >
 > 🔴 **這兩行以前寫過三次互相矛盾的數字，而且是連續的。** 上上版一行 schema v15、下一行 v16；上一版修好了那個，同一段立刻變成一行 v18、下一行 v17 —— **警告這個失效模式的註記，就掛在一個活生生的實例正上方**。
 >
@@ -83,6 +83,7 @@ shot_metrics 116 | ocr_captions 113 支           ← §4E / §4F 的產物，�
 - **Crawl**: yt-dlp (YT/IG/TikTok) + rate limiter + cookies + IG instaloader fallback
 - **Browse**: 帳號/頻道頁列出所有影片（human / `--json` / `--urls-only`）
 - **Transcribe**: subtitle-first（優先吃原生字幕，`find_subtitle`）→ faster-whisper / whisper.cpp fallback
+- **mlx-whisper backend**（#113，2026-10-15，opt-in）：`WHISPER_BACKEND=mlx` 走 Metal（Apple Silicon，`[mlx]` extra）；faster-whisper 在 macOS 是 CPU-only（M2 Max RTF 1.22 vs mlx turbo 0.04）。不可用時出聲退回 faster-whisper。**2026-10-20 起預設 `auto`**（能跑 mlx 就用）：5 支人工中文字幕片 A/B，large-v3 平均字錯率 mlx 9.5% vs faster-whisper 9.4%，RTF 0.11–0.37 vs 1.17–1.79；turbo 各片落差大，預設模型維持 large-v3
 - **中英雙語轉錄** (v0.2.0): `WHISPER_MULTILINGUAL` + `WHISPER_CHUNK_LENGTH` 每段重偵測語言，解長檔語言鎖定漂移（40 分鐘中英訪談實測：latin 還原 56%→90%）；另有 `WHISPER_LANGUAGE` / `WHISPER_TASK`
 - **Vision**: keyframe 抽取（scene / interval / motion / hybrid + first/last 保底 + score）+ duration-aware frame budget + `KEYFRAME_RESOLUTION` 升採樣（讀畫面小字）+ `--start/--end` focus window + VLM (oMLX/Ollama) + fallback model + per-frame resilience（單幀逾時不炸整跑）
 - **Audio**: PANNs 音訊事件偵測（onnxruntime, optional）
@@ -116,6 +117,7 @@ v1.3.0 發布後到 2026-08-26 之間有 **35 顆 commit** 進 master，其中�
 - **逐字稿語言兩修**（#73/#74）：繁體講者不再回簡體；不再挑到 YouTube 的機器翻譯軌
 - **codec 守門**（#60/#78/#79）：停止抓 AV1／IG 與 TikTok 補上編碼條件——「分析得很好，然後放不出來」
 - **whisper-guard 反幻覺**（#45）、**speaker-align 抽成套件**（#49）
+- **文字搜音效 `search-sound`／MCP `search_sound`**（2026-11-12）：LAION CLAP（`laion/larger_clap_general` @16c8cc3）的 ONNX 版，**不需要 torch**（`clap` extra＝onnxruntime＋numpy＋tokenizers）。10 s 窗、5 s hop，每窗 512 維存 `audio_clap_windows`（schema v24）；中文查詢先經 `LLM_BACKEND` 翻成英文、印出實際查的英文，翻譯失敗就明說不查。模型檔不進 repo（`REEL_SCOUT_CLAP_DIR`，載入時驗 sha256；匯出腳本 `scripts/export_clap_onnx.py`）
 - **BPM near-miss 可見**（本輪）：被門檻否決但接近的 tempo 不再靜默消失，印出候選值與比值
 
 ---
@@ -222,8 +224,9 @@ shot_metrics 0 | ocr_captions 0        ← §4E / §4F 的產物，兩張表都�
 
   兩個刻意的設計：**報數量不報單一百分比**（100% 的兩支跟 100% 的兩百支不是同一個主張）；**「without measured」那行連後果一起印**（光給數字，讀的人不會知道那代表 pacing 退化成猜的）。CSV 即使全零也照樣輸出該列——「沒有證據」跟「這份 CSV 早於證據回報」不該長得一樣。
   > ⚠️ **這條的代價曾經是反過來付的**。原本的理由是「洞可以無限期隱形」，結果隱形的是**修好了**這件事：證據層在六週前就補齊了，而 roadmap 上那個 🔴 一直掛著，因為沒有任何介面會講這件事，只有人工 `SELECT COUNT(*)` 才看得到。原句「能力存在但沒被使用，跟能力不存在，對使用者是同一件事」補上對稱的另一半：**能力已經在用但沒有介面說，跟沒在用也是同一件事。**
-- [ ] （順帶）`pipeline` 是否該在 `shot_metrics` 寫入失敗時出聲，而不是靜默留白。目前無從得知是「沒跑」還是「跑了但失敗」。
+- [x] （順帶）`pipeline` 是否該在 `shot_metrics` 寫入失敗時出聲，而不是靜默留白。目前無從得知是「沒跑」還是「跑了但失敗」。
   > 2026-09-01 註：音訊那半已有部分覆蓋——`Audio rhythm skipped: %s` 會印，本輪再加上 BPM near-miss 的候選值輸出。**剪點那半仍然靜默**：`compute_shot_metrics` 回 `None` 時整段跳過、不出聲。
+  > ✅ 2026-10-15（`fix/shot-rhythm-skip-notice`）：剪點那半補上，跟音訊那半同形——`compute_shot_table` 回 `None` 時 stderr 印 `  Shot rhythm skipped: <原因>`。原因來自新增的 `on_skip` 回呼（回傳契約不變）：duration 未知／ffmpeg 跑不起來／ffmpeg 非零退出（附 stderr 最後一行）；拿不到原因時印 `no shot table (reason not reported)`，不回到靜默。`backfill_shots` 未接 `on_skip`：它把 None 計入 `failed` 計數，但不印個別原因——要不要接留作後續。
 
 > 這條的來源是 JapowDB 拆解（`hevin-ai-os` case-study 2026-07-20）。該站把評分門檻交給讀者調，逼出一個對照問題：**我們的分數底下有沒有東西可以被檢驗？** 答案是有設計、沒資料。PR #35 的權重滑桿讓「怎麼合成」變透明了，但被合成的四個數字本身，目前仍無客觀依據——先補證據層，滑桿才不只是漂亮。
 

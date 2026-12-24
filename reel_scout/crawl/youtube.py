@@ -12,6 +12,7 @@ from . import ytdlp
 from .. import config
 from .. import ffprobe
 from ..utils.stderr import warn
+from ..transcribe import zh_track_rank
 
 
 def _landed(result, expected: str) -> bool:
@@ -35,6 +36,26 @@ _MIN_DOWNLOAD_TIMEOUT = 300
 # 1331s against a measured 254-267s -- headroom for a slower link without
 # letting a stuck transfer hang a batch for hours on short clips.
 _DOWNLOAD_TIMEOUT_PER_SEC = 0.1
+
+
+def _cookie_args() -> List[str]:
+    """`--cookies <private copy>` for yt-dlp when YT_COOKIES_FILE is set.
+
+    Resolved per invocation: every yt-dlp call gets its own throwaway copy,
+    because yt-dlp rewrites --cookies on exit and concurrent runs racing on
+    that rewrite destroy the jar (see ytdlp.private_cookie_copy). A configured
+    path that does not exist is reported, not raised: public videos often work
+    logged-out, but a silent skip would send the user to re-export cookies
+    that were never being sent.
+    """
+    path = config.yt_cookies_file()
+    if not path:
+        return []
+    if not os.path.exists(path):
+        warn("[youtube] YT_COOKIES_FILE does not exist, fetching without "
+             "cookies: %s" % path)
+        return []
+    return ["--cookies", ytdlp.private_cookie_copy(path)]
 
 
 def _download_timeout(duration) -> int:
@@ -71,6 +92,14 @@ def _best_match(candidates: List[str], lang: str) -> Optional[str]:
     """
     if not candidates:
         return None
+    # Chinese that is not spoken-as-Simplified: the fixed preference order
+    # (zh-Hant > zh-TW > zh-HK > zh > ...) decides, not the exact code. YouTube
+    # reports `language` as bare ``zh`` for plenty of Taiwanese uploads, and the
+    # alphabetical fallback below then handed ``zh-Hans`` the win over
+    # ``zh-Hant`` ("Hans" < "Hant"). A Simplified-spoken clip keeps the
+    # exact/family match, so its own Simplified track stays the one we read.
+    if _primary(lang) == "zh" and _script_family(lang) != "hans":
+        return min(candidates, key=lambda c: (zh_track_rank(c), c))
 
     def bare(code: str) -> str:
         return code[:-5] if code.endswith("-orig") else code
@@ -137,6 +166,15 @@ def choose_caption_track(info: Dict[str, Any]) -> Tuple[str, Optional[str], bool
 
     if len(uploaded) == 1:
         return "pick", uploaded[0], False
+    zh_uploaded = [k for k in uploaded if _primary(k) == "zh"]
+    if zh_uploaded:
+        # No spoken-language field and several uploaded tracks: the old answer
+        # was "legacy", which fetched en.*,zh.* and let English win on disk --
+        # and a creator's own English *translation* (plain ``en-US``, nothing
+        # in the name says translation) is exactly what came back. Read the
+        # Chinese one. Uploaded still beats auto: this branch never looks at
+        # automatic_captions.
+        return "pick", min(zh_uploaded, key=lambda c: (zh_track_rank(c), c)), False
     if not uploaded and len(origs) == 1:
         return "pick", origs[0], True
     if not uploaded and len(auto) == 1:
@@ -192,10 +230,11 @@ class YouTubeCrawler(BaseCrawler):
             "-o", output_template,
             "--no-playlist",
             "--remote-components", "ejs:github",
+            *_cookie_args(),
             "--", url,  # "--": a URL is never an option
         )
         try:
-            subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         except Exception:
             pass
 
@@ -214,10 +253,11 @@ class YouTubeCrawler(BaseCrawler):
             "--dump-json",
             "--no-download",
             "--remote-components", "ejs:github",
+            *_cookie_args(),
             "--", url,  # "--": a URL is never an option
         )
         result = subprocess.run(
-            meta_cmd, capture_output=True, text=True, timeout=60,
+            meta_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
         if result.returncode != 0:
             raise RuntimeError(f"yt-dlp metadata failed: {ytdlp.format_error(result.stderr)}")
@@ -263,12 +303,13 @@ class YouTubeCrawler(BaseCrawler):
                 "-o", output_template,
                 "--no-playlist",
                 "--remote-components", "ejs:github",
+                *_cookie_args(),
                 *extra,
                 "--", url,  # "--": a URL is never an option
             )
             try:
                 return subprocess.run(
-                    cmd, capture_output=True, text=True, timeout=timeout,
+                    cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                 )
             except subprocess.TimeoutExpired:
                 # A timeout is a failed attempt like any other: it should reach
@@ -384,11 +425,12 @@ class YouTubeCrawler(BaseCrawler):
             "--no-download",
             "--playlist-end", str(limit),
             "--remote-components", "ejs:github",
+            *_cookie_args(),
             "--", url,  # "--": a URL is never an option
         )
 
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=120,
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
         if result.returncode != 0:
             raise RuntimeError(f"yt-dlp browse failed: {ytdlp.format_error(result.stderr)}")

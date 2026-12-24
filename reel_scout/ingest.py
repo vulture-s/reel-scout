@@ -27,9 +27,10 @@ instead of one blended average. Nothing downstream can recover the split if the
 stamp is missing, which is why `provenance()` refuses an empty model name.
 """
 
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import config, db
+from . import config, db, validity
 
 #: Re-exported from config so this module's long-standing names keep working.
 #: These are NO LONGER a second copy — config.SCORE_WEIGHTS is the only
@@ -48,6 +49,20 @@ def provenance(model: str) -> str:
     if not model:
         raise ValueError("a model name is required so the row's origin stays traceable")
     return model if model.startswith(AGENT_BACKEND + ":") else "%s:%s" % (AGENT_BACKEND, model)
+
+
+def _refuse_invalid(conn: Any, video_id: str, what: str) -> None:
+    """Same refusal `scorer.score_video` makes, for the agent route.
+
+    A clip marked invalid has no real visual layer; an analysis or a score
+    written for it is a plausible-looking artifact made from nothing, which is
+    exactly what the mark exists to keep out of the corpus.
+    """
+    if validity.is_invalid(conn, video_id):
+        row = db.get_video(conn, video_id)
+        raise ValueError(
+            "refusing to ingest %s for %s: it is marked invalid (%s)"
+            % (what, video_id, row["error_message"] if row else ""))
 
 
 def normalize_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
@@ -71,10 +86,18 @@ def normalize_weights(weights: Optional[Dict[str, float]]) -> Dict[str, float]:
             v = float(weights.get(d, config.SCORE_WEIGHTS[d]))
         except (TypeError, ValueError):
             v = config.SCORE_WEIGHTS[d]
+        # inf / nan are not weights: inf made every overall NaN. Same fallback
+        # as a value that would not parse.
+        if not math.isfinite(v):
+            v = config.SCORE_WEIGHTS[d]
         raw[d] = max(0.0, v)
-    total = sum(raw.values())
-    if total <= 0:
+    # Scale by the largest first so the sum cannot overflow: two weights of
+    # 1e308 summed to inf and divided every weight down to 0.0.
+    top = max(raw.values())
+    if top <= 0:
         return dict(config.SCORE_WEIGHTS)
+    raw = {d: v / top for d, v in raw.items()}
+    total = sum(raw.values())
     return {d: raw[d] / total for d in _DIMENSIONS}
 
 
@@ -257,8 +280,16 @@ def ingest_analysis(
 
     if not isinstance(payload, dict):
         raise ValueError("analysis payload must be a JSON object")
+    _refuse_invalid(conn, video_id, "an analysis")
     if not str(payload.get("summary") or "").strip():
         raise ValueError("missing required field: summary")
+    # The two above are worded for whoever wrote the payload. This is the rule
+    # the merge step goes by, so neither path stores what the other refuses: a
+    # payload that says it failed has a summary too --
+    # ``{"summary": "{\\n", "topics": [], "error": "failed to parse JSON"}``.
+    defect = validity.analysis_defect(payload)
+    if defect:
+        raise ValueError("refusing to store this as an analysis: %s" % defect)
 
     problems = _check_enums(payload)
     if problems:
@@ -293,6 +324,7 @@ def ingest_score(
     """
     from .scorer import VideoScore
 
+    _refuse_invalid(conn, video_id, "a score")
     missing = [d for d in _DIMENSIONS if payload.get(d) is None]
     if missing:
         raise ValueError("missing required dimension(s): %s" % ", ".join(missing))
