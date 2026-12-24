@@ -1223,7 +1223,7 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 if path == "/api/shelves":
                     status, body = shelves.handle_api(conn, "GET", path, None)
                 elif not path.startswith("/api/boards"):
-                    status, body = databank.handle_api(conn, path, urlsplit(self.path).query)
+                    status, body = databank.read_api(conn, path, urlsplit(self.path).query)
                 else:
                     status, body = boards.handle_api(conn, "GET", path, None)
                 self._send(status, json.dumps(body, ensure_ascii=False),

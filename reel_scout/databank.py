@@ -212,7 +212,7 @@ def get_clip(conn: db.sqlite3.Connection, video_id: str) -> Optional[Dict[str, A
             "note": annotate.get(conn, video_id).get("note") or ""}
 
 
-def handle_api(conn: db.sqlite3.Connection, path: str, query: str = "") -> Tuple[int, Dict[str, Any]]:
+def read_api(conn: db.sqlite3.Connection, path: str, query: str = "") -> Tuple[int, Dict[str, Any]]:
     if path == "/api/find":
         words = parse_qs(query).get("q", [""])[0][:200].split()
         return 200, {"words": find_words(conn, words)}
