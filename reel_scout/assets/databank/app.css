@@ -1,5 +1,5 @@
 /* White page, flat colour, big type, red credits, everyday objects.
-   The 1980s come in as things: a television set the selected clip plays on, and
+   The 1980s come in as things: a television set showing colour bars, and
    the library as a stack of video tapes, the selected one pulled out. */
 @font-face{font-family:Tinos;src:url(/font/tinos.woff2) format("woff2");font-weight:400;unicode-range:U+0020-02FF,U+2010-2027}
 @font-face{font-family:Tinos;src:url(/font/tinos-b.woff2) format("woff2");font-weight:700;unicode-range:U+0020-02FF,U+2010-2027}
@@ -36,7 +36,13 @@ h2{font-size:clamp(26px,2.7vw,40px)}
 .hero>div:first-child{display:flex;flex-direction:column}
 .set{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:26px;align-items:end;margin-top:auto;margin-bottom:calc(-1*clamp(30px,3.6vw,54px))}
 .tv{position:relative;display:block;padding:0;width:100%}
-.tv .v{position:absolute;background:#0c0d0c}.tv .v>*{width:100%;height:100%;object-fit:contain}
+.tv .v{position:absolute;overflow:hidden;background:
+ linear-gradient(90deg,#1c3f94 0 14.3%,#111 0 28.6%,#b0399a 0 42.9%,#111 0 57.2%,#3bb3c3 0 71.5%,#111 0 85.8%,#c4c4c0 0) 0 73%/100% 9% no-repeat,
+ linear-gradient(90deg,#17324f 0 18%,#f1f1ec 0 36%,#3d2167 0 54%,#111 0) 0 100%/100% 25% no-repeat,
+ linear-gradient(90deg,#c4c4c0 0 14.3%,#c9c03a 0 28.6%,#3bb3c3 0 42.9%,#3aa648 0 57.2%,#b0399a 0 71.5%,#c22d22 0 85.8%,#1c3f94 0)}
+.tv canvas{position:absolute;inset:0;width:100%;height:100%}
+/* scan lines, and the glass darkening towards its edge */
+.tv .v:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(#0000 0 2px,#0003 2px 3px),radial-gradient(130% 110% at 34% 22%,#fff3,#fff0 34%,#0000 60%,#0008)}
 .tv>img{position:absolute;inset:0;height:100%}
 .scr{padding-bottom:30px}
 .scr h2{font-size:21px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}

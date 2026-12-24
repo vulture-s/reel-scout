@@ -3,10 +3,10 @@ const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAl
 const e = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const M = $('#m'), still = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const kf = id => id == null ? '' : `<img src="/keyframe/${encodeURIComponent(id)}" alt="" loading="lazy" draggable="false">`;
-const sec = n => { n = +n || 0; return n < 60 ? `${Math.round(n * 10) / 10} 秒` : `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`; };
+const sec = n => { n = +n || 0; return n < 60 ? `${Math.round(n * 10) / 10}\u00a0秒` : `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`; };
 const INKS = ['#4aa3e0', '#ee8a45', '#cfe8b6', '#8fbbd6'];
 const ink = id => INKS[[...String(id)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % INKS.length];
-// The set the selected clip plays on: picture, wall colour, and where its screen is (% of the picture).
+// The set on the front page: picture, wall colour, and where its screen is (% of the picture).
 const TVS = [['red', '#8fbbd6', '900/674', '7.2 15 63.7 67'], ['orange', '#cfe8b6', '900/749', '7.4 19 77.9 67.6'], ['trinitron', '#f6efe4', '900/845', '10.5 10.8 78.7 62.5']];
 const by = c => [SRC[c.platform] || c.platform, c.uploader, sec(c.duration_sec)].filter(Boolean).map(e).join('，');
 const SRC = {instagram: 'Instagram', youtube: 'YouTube', threads: 'Threads', tiktok: 'TikTok', local: '本機檔'};
@@ -45,22 +45,27 @@ function paintWall() {
   $('.wall').innerHTML = view.slice(0, shown).map(c => `<a href="#/v/${encodeURIComponent(c.id)}"><div class="im">${kf(c.keyframe_id)}</div><p class="cr">${by(c)}</p><h2>${e(c.title)}</h2></a>`).join('');
   $('#more').hidden = shown >= view.length;
 }
-let playT = 0;
+// The set shows colour bars; changing tape gives a moment of snow.
+let snowT = 0;
+function snow() {
+  const cv = $('.tv canvas'); if (still || !cv) return;
+  const g = cv.getContext('2d'), im = g.createImageData(cv.width, cv.height), px = new Uint32Array(im.data.buffer);
+  clearInterval(snowT); let n = 0;
+  const draw = () => { for (let k = 0; k < px.length; k++) { const y = Math.random() * 230 | 0; px[k] = 0xff000000 | y << 16 | y << 8 | y; } g.putImageData(im, 0, 0); cv.hidden = ++n > 7; if (cv.hidden) clearInterval(snowT); };
+  draw(); snowT = setInterval(draw, 45);
+}
 function pick(i, scroll) {
   const c = view[i]; $('#r' + sel)?.setAttribute('aria-selected', 'false'); sel = i;
   const r = $('#r' + i); r?.setAttribute('aria-selected', 'true');
   r ? $('.list').setAttribute('aria-activedescendant', 'r' + i) : $('.list').removeAttribute('aria-activedescendant');
   if (scroll) r?.scrollIntoView({block: 'nearest'});
-  clearTimeout(playT);
-  if (!c) { $('.scr').innerHTML = $('.tv .v').innerHTML = ''; return; }
-  $('.tv .v').innerHTML = kf(c.keyframe_id);
+  if (!c) { $('.scr').innerHTML = ''; return; }
+  snow();
   $('.scr').innerHTML = `<h2>${e(c.title)}</h2><p>${why(c) ? e(why(c)) + '<br>' : ''}${by(c)}</p><a class="pill" href="#/v/${encodeURIComponent(c.id)}">打開這支</a>`;
-  // Wait until the selection settles: holding an arrow key must not open a stream per row.
-  if (!still && innerWidth > 820) playT = setTimeout(() => { const v = $('.tv .v'); if (v) v.innerHTML = `<video src="/api/stream/${encodeURIComponent(c.id)}" ${c.keyframe_id == null ? '' : `poster="/keyframe/${c.keyframe_id}"`} muted loop autoplay playsinline></video>`; }, 350);
 }
 function home() {
   const groups = [...new Set(clips.map(c => c.group_name).filter(Boolean))].sort();
-  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><div class="set"><button class="tv" id="tv" aria-label="換一台電視" title="換一台電視"><span class="v"></span><img alt=""></button><aside class="scr"></aside></div></div>
+  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><div class="set"><button class="tv" id="tv" aria-label="換一台電視" title="換一台電視"><span class="v"><canvas width="160" height="120" hidden></canvas></span><img alt=""></button><aside class="scr"></aside></div></div>
 <div class="db"><p class="dh"><span class="n" role="status"></span><span class="kb">↑↓ 選　Enter 打開</span></p><div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div></section>
 <div class="kinds" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${groups.length ? `<select id="grp" aria-label="分組"><option value="">所有分組</option>${groups.map(g => `<option ${g == F.group ? 'selected' : ''}>${e(g)}</option>`).join('')}</select>` : ''}</div>
 <section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>`;
@@ -194,7 +199,7 @@ ${S.map((s, i) => `<div class="slot" style="--c:${ink(s.video_id)}"><button clas
 /* ---- boot ---- */
 const hay = c => c.hay = [c.title, c.raw_title, c.uploader, c.note, c.summary, c.group_name].join(' ').toLowerCase();
 function go() {
-  const my = ++token; if (dirty && !blocked) push().catch(() => {}); stop(); clearTimeout(playT); onkey = null; M.style.minHeight = ''; nav(); const h = location.hash;
+  const my = ++token; if (dirty && !blocked) push().catch(() => {}); stop(); clearInterval(snowT); onkey = null; M.style.minHeight = ''; nav(); const h = location.hash;
   if (h.startsWith('#/make')) make(); else if (h.startsWith('#/v/')) clipPage(decodeURIComponent(h.slice(4)), my); else home(); scrollTo(0, 0);
 }
 addEventListener('keydown', k => { if (onkey && !k.metaKey && !k.ctrlKey && !k.altKey && !k.isComposing) onkey(k); });
