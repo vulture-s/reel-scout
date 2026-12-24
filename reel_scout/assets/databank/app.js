@@ -16,7 +16,7 @@ const FOUND = {}; // word -> {said:Set, seen:Set}; stays empty when the lookup f
 const split = q => q.toLowerCase().split(/\s+/).filter(Boolean), words = () => split(F.q);
 async function lookup(ws) {
   const need = [...new Set(ws)].filter(w => !FOUND[w]);
-  for (let i = 0; i < need.length; i += 8) try { const d = (await api('/api/find?q=' + encodeURIComponent(need.slice(i, i + 8).join(' ')))).words; for (const w in d) FOUND[w] = {said: new Set(d[w].said), seen: new Set(d[w].seen)}; } catch (x) { say('只查了片名和摘要：' + x.message); return; }
+  for (let i = 0; i < need.length; i += 8) try { const d = (await api('/api/find?q=' + encodeURIComponent(need.slice(i, i + 8).join(' ')))).words; for (const w in d) FOUND[w] = {said: new Set(d[w].said), seen: new Set(d[w].seen)}; } catch (x) { say('這次只查了片名和摘要，片裡說的話沒查到：' + x.message); return; }
 }
 const match = (c, ws) => ws.every(w => c.hay.includes(w) || FOUND[w]?.said.has(c.id) || FOUND[w]?.seen.has(c.id));
 // Where a word was found, strongest place first. Every result says why it is there.
@@ -108,7 +108,7 @@ async function api(path, body) {
 function nav() { const h = location.hash; $('#nav').innerHTML = `<a href="#/" ${h.startsWith('#/make') ? '' : 'aria-current="page"'}>片庫</a><a href="#/make" ${h.startsWith('#/make') ? 'aria-current="page"' : ''}>我要做的${board && board.slots.length ? ' ' + board.slots.length : ''}</a>`; }
 
 /* ---- find ---- */
-const TABS = [['all', '全部', () => true], ['star', '★ 星號', c => c.starred], ['note', '寫過備註', c => c.note], ['used', '用過的', c => c.used]];
+const TABS = [['all', '全部', () => true], ['star', '★ 星號', c => c.starred], ['note', '寫過備註', c => c.note], ['used', '已排進要做的', c => c.used]];
 const LENS = [['a', '30 秒內', 0, 30], ['b', '30 到 90 秒', 30, 90], ['c', '90 秒到 10 分鐘', 90, 600], ['d', '10 分鐘以上', 600, 1e9]];
 const month = c => String(c.created_at || '').slice(0, 7);
 function filter() {
@@ -153,10 +153,10 @@ function home() {
   trail = []; keepTrail(); refresh = () => { paintShelves(); $('#keep').hidden ||= shelves.some(s => s.query == F.q.trim()); };
   const count = (f, v) => clips.filter(c => f(c) == v).length, menu = (k, name, opts) => `<select data-f="${k}" aria-label="${name}"><option value="">${name}</option>${opts.map(([v, t, n]) => `<option value="${e(v)}" ${F[k] == v ? 'selected' : ''}>${e(t)}（${n}）</option>`).join('')}</select>`;
   const srcs = [...new Set(clips.map(c => c.platform))], mons = [...new Set(clips.map(month))].filter(Boolean).sort().reverse();
-  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">片名、說過的話、畫面裡的東西，都找得到。</p><div class="set"><button class="tv" id="tv" aria-label="換一台電視" title="換一台電視"><span class="v"><canvas width="160" height="120" hidden></canvas></span><img alt=""></button><aside class="scr"></aside></div></div>
+  M.innerHTML = `<section class="hero"><div><label class="sr" for="q">找片</label><input id="q" type="search" autocomplete="off" placeholder="找一支片" value="${e(F.q)}"><p class="lead">記得片名、聽過的一句話，或畫面裡有什麼，打幾個字就能找。</p><div class="set"><button class="tv" id="tv" aria-label="換一台電視" title="換一台電視"><span class="v"><canvas width="160" height="120" hidden></canvas></span><img alt=""></button><aside class="scr"></aside></div></div>
 <div class="db"><p class="dh"><span><span class="n" role="status"></span><button class="lk" id="keep" hidden>把這個搜尋存成架子</button></span><span class="kb">↑↓ 選　Enter 打開</span></p><div class="list" role="listbox" tabindex="0" aria-label="片庫"></div></div></section>
 <div class="kinds" role="group" aria-label="篩選">${TABS.map(t => `<button data-t="${t[0]}" aria-pressed="${t[0] == F.tab}">${t[1]}</button>`).join('')}${menu('src', '哪裡來的', srcs.map(v => [v, SRC[v] || v, count(c => c.platform, v)]))}${menu('len', '多長', LENS.map(l => [l[0], l[1], clips.filter(c => c.duration_sec >= l[2] && c.duration_sec < l[3]).length]))}${menu('mon', '什麼時候存的', mons.map(v => [v, v.replace(/-0?/, ' 年 ') + ' 月', count(month, v)]))}</div>
-<section class="shv"><h2>架子</h2><p>把上面的錄影帶或下面的圖片拖到架子上。一支片可以放好幾個架子，不想分也沒關係。</p><div class="shg"></div></section>
+<section class="shv"><h2>架子</h2><p>想把幾支片放在一起，就把錄影帶或圖片拖到架子上。一支片可以放好幾個架子。</p><div class="shg"></div></section>
 <section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>`;
   paintShelves(); $('#keep').onclick = () => newShelf(F.q.trim().slice(0, 60), F.q.trim());
   const setTv = n => { const [k, wall, ar, box] = TVS[n], [l, t, w, h] = box.split(' ').map(x => x + '%'), b = $('#tv'); $('.hero').style.setProperty('--c', wall); b.style.aspectRatio = ar; b.lastChild.src = `/scout/tv-${k}.webp`; Object.assign(b.firstChild.style, {left: l, top: t, width: w, height: h}); };
@@ -185,19 +185,19 @@ async function listPage(kind, key, my) {
     const ws = split(key); await lookup(ws); if (my != token) return;
     list = clips.filter(c => match(c, ws)); const rank = c => Math.max(...ws.map(w => place(c, w))); list = list.map(c => [rank(c), c]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
     note = c => reason(c, ws); sub = `${list.length} 支片提到，每支都寫了在哪裡提到`; if (list.length && !shelves.some(x => x.query == key)) acts = '<button class="pill" id="mk">存成架子，之後有新的會自動出現</button>';
-  } else if (kind == 'by') { list = clips.filter(c => c.uploader == key); sub = `片庫裡有他的 ${list.length} 支片`; }
+  } else if (kind == 'by') { list = clips.filter(c => c.uploader == key); sub = `片庫裡有這位作者的 ${list.length} 支片`; }
   else {
     s = shelves.find(x => x.id == key); if (!s) { M.innerHTML = '<p class="empty">找不到這個架子。<a href="#/">回片庫</a></p>'; return; }
     if (s.query) { await lookup(split(s.query)); if (my != token) return; }
     title = s.name; list = shelfClips(s); note = c => s.set.has(c.id) ? c.note : reason(c, split(s.query)); off = c => s.set.has(c.id); off.shelf = s;
-    sub = `${list.length} 支片${s.query ? `。搜尋「${s.query}」找得到的會自動出現在這裡` : ''}`; acts = '<button class="pill" id="rn">改名</button><button class="pill" id="rmv">拆掉這個架子</button>'; refresh = () => { const y = scrollY; listPage(kind, key, token).then(() => scrollTo(0, y)); };
+    sub = `${list.length} 支片${s.query ? `。搜尋「${s.query}」找得到的會自動出現在這裡` : ''}`; acts = '<button class="pill" id="rn">改名</button><button class="pill" id="rmv">刪掉這個架子</button>'; refresh = () => { const y = scrollY; listPage(kind, key, token).then(() => scrollTo(0, y)); };
   }
   seq = list;
   M.innerHTML = walked(title) + `<section class="head one" style="--c:${ink(title)}"><h1>${e(title)}</h1><p class="q">${e(sub)}</p><div class="ps">${acts}</div></section><section class="wall"></section><p class="mr"><button class="pill" id="more">再多看一些</button></p>${list.length ? '' : `<p class="empty">${s ? '架子還是空的。到片庫把喜歡的片拖過來，或在單支片的頁面按架子的名字。' : '沒有找到。'}<a href="#/">回片庫</a></p>`}`;
   paintWall(list, note, off);
   if ($('#mk')) $('#mk').onclick = async () => { if (await newShelf(key.slice(0, 60), key)) $('#mk').remove(); };
   if ($('#rn')) $('#rn').onclick = () => { $('.head h1').innerHTML = `<input maxlength="60" aria-label="架子的名字" value="${e(s.name)}">`; const x = $('.head h1 input'); x.focus(); x.select(); let done = false; const save = async ok => { if (done) return; done = true; const v = x.value.trim(); if (ok && v && v != s.name) try { await api('/api/groups/' + s.id, {name: v}); s.name = v; clips.forEach(hay); trail[trail.length - 1].t = v; say('已改名'); } catch (q) { say(q.status == 409 ? `已經有「${v}」這個架子` : '沒有成功：' + q.message, true); } refresh?.(); }; x.onblur = () => save(true); x.onkeydown = k => { if (k.key == 'Enter' && !k.isComposing) save(true); else if (k.key == 'Escape') { k.stopPropagation(); save(false); } }; };
-  if ($('#rmv')) $('#rmv').onclick = async ev => { const b = ev.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定拆掉？片都會留著'; return; } try { await api('/api/groups/' + s.id, {delete: true}); shelves = shelves.filter(x => x != s); clips.forEach(hay); trail.pop(); say('架子拆掉了，片都還在片庫'); location.hash = '#/'; } catch (x) { say('沒有成功：' + x.message, true); } };
+  if ($('#rmv')) $('#rmv').onclick = async ev => { const b = ev.target; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '確定刪掉？片都會留在片庫'; return; } try { await api('/api/groups/' + s.id, {delete: true}); shelves = shelves.filter(x => x != s); clips.forEach(hay); trail.pop(); say('架子刪掉了，片都還在片庫'); location.hash = '#/'; } catch (x) { say('沒有成功：' + x.message, true); } };
   onkey = k => { if (k.key == 'Escape' && !k.target.closest('input')) stepBack(); };
 }
 
@@ -207,7 +207,7 @@ const PAINT = {close: '#ee8a45', mcu: '#cfe8b6', mid: '#8fbbd6', wide: '#4aa3e0'
 const shape = id => id == null ? 0 : new Promise(ok => { const i = new Image(); i.onload = () => ok(i.naturalWidth / i.naturalHeight); i.onerror = () => ok(0); setTimeout(ok, 600, 0); i.src = '/keyframe/' + encodeURIComponent(id); });
 const spoke = c => c.segments.length || c.speech;
 function jumps(c, rel) {
-  const to = [[c.how.shots.length || c.has_video, 'tl', '整支的節奏'], [c.cells.length, 'beats', '一格一格看'], [rel.length, 'rel', '接著看'], [c.how.facts.length || c.how.score, 'made', '怎麼做的'], [spoke(c), 'segs', '他說了什麼'], [c.post, 'post', '原本的貼文']].filter(x => x[0]);
+  const to = [[c.how.shots.length || c.has_video, 'tl', '整支的節奏'], [c.cells.length, 'beats', '一格一格看'], [rel.length, 'rel', '接著看'], [c.how.facts.length || c.how.score, 'made', '怎麼做的'], [spoke(c), 'segs', '片裡說了什麼'], [c.post, 'post', '原本的貼文']].filter(x => x[0]);
   return to.length > 1 ? `<nav class="kinds jump" aria-label="這一頁">${to.map(x => `<button data-to="p-${x[1]}">${x[2]}</button>`).join('')}</nav>` : '';
 }
 // The whole clip on one line: cuts coloured by framing, the sound under it, marks, and a stretch you can take out.
@@ -218,20 +218,20 @@ function share(list, key, names) { // by screen time, so a run of flash cuts doe
 function rhythm(c) {
   const S = c.how.shots, D = c.duration_sec || 1, fams = c.how.families, sized = S.some(s => fams[s.family]), [ok, all] = c.how.sized; if (!S.length && !c.has_video) return '';
   const fam = sized ? share(S.map(s => ({...s, family: fams[s.family] ? s.family : 'none'})), 'family', {...fams, none: '看不出來'}) : [], mov = share(S, 'move');
-  return `<section class="tl" id="p-tl"><h2>整支的節奏</h2><p class="lead">${S.length ? `${S.length} 個鏡頭，平均一個 ${sec(D / S.length)}。` : ''}${c.has_video ? '點一下跳到那裡，在聲音上拖一段可以圈起來。' : ''}</p>
+  return `<section class="tl" id="p-tl"><h2>整支的節奏</h2><p class="lead">${S.length ? `${S.length} 個鏡頭，平均一個 ${sec(D / S.length)}。` : ''}${c.has_video ? '點一下就跳到那個地方。想留下其中一段，在聲音上拖拉就能選起來。' : ''}</p>
 <div class="tr0" id="tr0">${S.length ? `<div class="cuts">${S.map((s, i) => `<i data-s="${s.start}" style="left:${100 * s.start / D}%;width:${100 * (s.end - s.start) / D}%;background:${sized ? PAINT[s.family] || PAINT.none : INKS[i % 2 ? 2 : 3]}" title="${e([`${sec(s.start)}起，${sec(s.end - s.start)}`, s.size, s.move].filter(Boolean).join('，'))}"></i>`).join('')}</div>` : ''}
 ${c.has_video ? '<div class="snd" id="snd"><svg viewBox="0 0 200 60" preserveAspectRatio="none" aria-hidden="true"></svg><b id="cut"></b></div>' : ''}${c.how.marks.map(m => `<u style="left:${100 * m.t / D}%" title="${e(m.label)}"></u>`).join('')}<s id="hd"></s></div>
 <p class="ax"><span>0:00</span><span>${sec(D)}</span></p>
-${fam.length ? `<p class="key">${fam.map(([k, n, p]) => `<span><i style="background:${PAINT[k]}"></i>${e(n)} ${p}%</span>`).join('')}</p>${ok * 2 < all ? `<p class="fine">${all} 張截圖裡只有 ${ok} 張看得出景別，比例當參考就好。</p>` : ''}` : S.length ? '<p class="fine">這支還沒標景別，顏色只用來分開鏡頭。</p>' : ''}
+${fam.length ? `<p class="key">${fam.map(([k, n, p]) => `<span><i style="background:${PAINT[k]}"></i>${e(n)} ${p}%</span>`).join('')}</p>${ok * 2 < all ? `<p class="fine">景別的比例，是用 ${ok} 張看得出遠近的截圖算的，這支總共有 ${all} 張。</p>` : ''}` : S.length ? '<p class="fine">一塊顏色是一個鏡頭。這支還沒標出哪些是遠景、哪些是特寫。</p>' : ''}
 ${mov.length ? `<p class="key"><span>鏡頭怎麼動</span>${mov.map(([, n, p]) => `<span>${e(n)} ${p}%</span>`).join('')}</p>` : ''}
-${c.has_video ? `<div class="ps io"><button class="pill" data-io="a">從現在開始</button><button class="pill" data-io="b">到現在為止</button><span id="ioT">還沒圈</span><button class="pill" data-io="x" hidden>不圈了</button>${c.segments.length ? '<button class="pill" data-io="srt">下載字幕檔</button>' : ''}</div>` : ''}
+${c.has_video ? `<div class="ps io"><button class="pill" data-io="a">從這裡開始</button><button class="pill" data-io="b">到這裡結束</button><span id="ioT">還沒選段落</span><button class="pill" data-io="x" hidden>取消這一段</button>${c.segments.length ? '<button class="pill" data-io="srt">下載字幕檔</button>' : ''}</div>` : ''}
 ${c.how.marks.length ? `<ol class="mks">${c.how.marks.map(m => `<li><button data-s="${m.t}" class="cr">${sec(m.t)}</button><span data-s="${m.t}"><b>${e(m.label)}</b>${m.note ? ' ' + e(m.note) : ''}</span></li>`).join('')}</ol>` : ''}</section>`;
 }
 const clock = (t, dot) => { const ms = Math.round(Math.max(0, t) * 1000), p = (n, w) => String(n).padStart(w, '0'); return `${p(Math.floor(ms / 36e5), 2)}:${p(Math.floor(ms / 6e4) % 60, 2)}:${p(Math.floor(ms / 1000) % 60, 2)}${dot}${p(ms % 1000, 3)}`; };
 function wireRhythm(c, my) {
   $$('[data-to]').forEach(b => b.onclick = () => $('#' + b.dataset.to).scrollIntoView());
   const v = $('#v'), snd = $('#snd'), D = c.duration_sec || 1; let a = null, b = null; if (!v) return;
-  const io = () => { const on = a != null || b != null, lo = a ?? 0, hi = b ?? D; if (!snd) return; $('#cut').style.cssText = on ? `left:${100 * lo / D}%;width:${100 * (hi - lo) / D}%` : 'display:none'; $('#ioT').textContent = on ? `${sec(lo)} 到 ${sec(hi)}` : '還沒圈'; $('[data-io=x]').hidden = !on; const s = $('[data-io=srt]'); if (s) s.textContent = on ? '下載這一段的字幕檔' : '下載字幕檔'; };
+  const io = () => { const on = a != null || b != null, lo = a ?? 0, hi = b ?? D; if (!snd) return; $('#cut').style.cssText = on ? `left:${100 * lo / D}%;width:${100 * (hi - lo) / D}%` : 'display:none'; $('#ioT').textContent = on ? `${sec(lo)} 到 ${sec(hi)}` : '還沒選段落'; $('[data-io=x]').hidden = !on; const s = $('[data-io=srt]'); if (s) s.textContent = on ? '下載這一段的字幕檔' : '下載字幕檔'; };
   $$('[data-io]').forEach(x => x.onclick = () => {
     const k = x.dataset.io, t = v.currentTime;
     if (k == 'a') { a = t; if (b != null && b <= a) b = null; } else if (k == 'b') { b = t; if (a != null && a >= b) a = null; } else if (k == 'x') a = b = null;
@@ -261,7 +261,7 @@ function wireRhythm(c, my) {
 function made(c) {
   const H = c.how, S = H.score; if (!H.facts.length && !S) return '';
   return `<section class="made" id="p-made"><h2>怎麼做的</h2><div class="mg">${H.facts.length ? `<dl>${H.facts.map(([k, v]) => `<div><dt>${e(k)}</dt><dd>${e(v)}</dd></div>`).join('')}</dl>` : ''}
-${S ? `<div class="sc"><p class="big"><b id="ov">${(+S.overall || 0).toFixed(1)}</b><span>模型打的分數，滿分 10，當參考就好。</span></p>${S.dims.map(d => `<p class="mt1"><span>${e(d.label)}</span><i><b style="width:${Math.max(0, Math.min(100, d.value * 10))}%"></b></i><span>${(+d.value).toFixed(1)}</span></p>`).join('')}${S.reasoning ? `<p class="rs">${e(S.reasoning)}</p>` : ''}
+${S ? `<div class="sc"><p class="big"><b id="ov">${(+S.overall || 0).toFixed(1)}</b><span>AI 看開場、畫面、節奏和結構打的分數，滿分 10。你在意的不一樣，可以自己調比重。</span></p>${S.dims.map(d => `<p class="mt1"><span>${e(d.label)}</span><i><b style="width:${Math.max(0, Math.min(100, d.value * 10))}%"></b></i><span>${(+d.value).toFixed(1)}</span></p>`).join('')}${S.reasoning ? `<p class="rs">${e(S.reasoning)}</p>` : ''}
 <details><summary>換成我在意的比重</summary>${S.dims.map(d => `<label class="mt1"><span>${e(d.label)}</span><input type="range" min="0" max="100" value="${Math.round(d.weight * 100)}" data-w="${d.key}"><span></span></label>`).join('')}<button class="pill" id="wr">改回原本的比重</button></details></div>` : ''}</div></section>`;
 }
 function wireMade(c) {
@@ -271,13 +271,13 @@ function wireMade(c) {
 }
 function posted(c) {
   const p = c.post; if (!p) return ''; const br = t => e(t).replace(/\n/g, '<br>');
-  const state = m => m.clip_id == c.id ? '就是這一支' : m.clip_id ? `<a href="#/v/${encodeURIComponent(m.clip_id)}">打開這支</a>` : m.request == 'pending' ? '已排進分析' : `${m.request == 'failed' ? `上次沒成功${m.error ? '：' + e(m.error) : ''}<br>` : ''}<button class="pill" data-rq="${m.idx}">也分析這支</button>`;
+  const state = m => m.clip_id == c.id ? '就是這一支' : m.clip_id ? `<a href="#/v/${encodeURIComponent(m.clip_id)}">打開這支</a>` : m.request == 'pending' ? '已排隊等分析' : `${m.request == 'failed' ? `上次沒成功${m.error ? '：' + e(m.error) : ''}<br>` : ''}<button class="pill" data-rq="${m.idx}">也分析這支</button>`;
   return `<section class="post" id="p-post"><h2>原本的貼文</h2>${p.caption ? `<p class="cap">${br(p.caption)}</p>` : ''}${p.thread.map(t => `<p class="cap">${br(t)}</p>`).join('')}
-${p.counts.length ? `<p class="cr">${p.counts.map(([n, k]) => `${n} ${(+k).toLocaleString()}`).join('，')}${p.fetched_at ? `（${e(String(p.fetched_at).slice(0, 10))} 抓的）` : ''}</p>` : ''}
+${p.counts.length ? `<p class="cr">${p.counts.map(([n, k]) => `${n} ${(+k).toLocaleString()}`).join('，')}${p.fetched_at ? `（${e(String(p.fetched_at).slice(0, 10))} 的數字）` : ''}</p>` : ''}
 ${p.media.length ? `<div class="pmg">${p.media.map(m => `<div>${m.image_id != null ? `<img src="/api/post-media/${encodeURIComponent(m.image_id)}" alt="" loading="lazy">` : ''}<p>${m.kind == 'image' ? '照片' : `影片，${state(m)}`}</p></div>`).join('')}</div>` : ''}</section>`;
 }
 function wirePosted(c) {
-  $$('[data-rq]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api(`/api/request-analysis/${encodeURIComponent(c.post.id)}/${b.dataset.rq}`, {}); b.replaceWith('已排進分析'); } catch (x) { b.disabled = false; say('沒有成功：' + x.message, true); } });
+  $$('[data-rq]').forEach(b => b.onclick = async () => { b.disabled = true; try { await api(`/api/request-analysis/${encodeURIComponent(c.post.id)}/${b.dataset.rq}`, {}); b.replaceWith('已排隊等分析'); } catch (x) { b.disabled = false; say('沒有成功：' + x.message, true); } });
 }
 async function clipPage(id, my) {
   M.innerHTML = '<p class="empty px">讀取中</p>';
@@ -289,7 +289,7 @@ async function clipPage(id, my) {
   const seen = new Set(), said = new Set(), maker = row && clips.filter(x => x.uploader && x.uploader == c.uploader).length > 1;
   const info = [SRC[c.platform] || c.platform, c.uploader].filter(Boolean).map(e); if (maker) info[1] = `<a href="#/by/${encodeURIComponent(c.uploader)}">${info[1]}</a>`; info.push(sec(c.duration_sec));
   M.innerHTML = walked(c.title) + `<section class="head${ar > 1 ? ' wide' : ''}" style="--c:${ink(c.id)}"><div><h1 class="${c.title.length > 22 ? 'long' : ''}">${e(c.title)}</h1><p class="q">${linked(c.summary, new Set())}</p><p class="info">${info.join('，')}，${c.shot_count ? c.shot_count + ' 個鏡頭' : '還沒切鏡頭'}${web ? `<br><a href="${e(c.url)}" target="_blank" rel="noopener noreferrer">看原本的影片</a>` : ''}</p>
-${top.length ? `<p class="tw"><span>順著看</span>${top.map(w => `<a href="${wordHref(w)}">${e(w)}</a>`).join('')}</p>` : ''}
+${top.length ? `<p class="tw"><span>從這些詞找</span>${top.map(w => `<a href="${wordHref(w)}">${e(w)}</a>`).join('')}</p>` : ''}
 ${row ? `<button class="pill" id="star" aria-pressed="${!!row.starred}">${row.starred ? '★ 已加星號' : '★ 加星號'}</button>` : ''}
 <div class="note"><label for="nt">我為什麼留這支</label><textarea id="nt" maxlength="500" placeholder="這支要拿來做什麼？">${e(c.note)}</textarea></div>${row ? '<div class="onsh"></div>' : ''}</div>
 ${c.has_video ? `<video class="vid" id="v" src="/api/stream/${encodeURIComponent(c.id)}" ${c.cells[0] ? `poster="/keyframe/${c.cells[0].keyframe_id}"` : ''} controls playsinline preload="metadata"></video>` : `<div>${kf(c.cells[0]?.keyframe_id)}<p class="info">影片檔不在這台電腦上，只剩截圖。</p></div>`}</section>
@@ -297,7 +297,7 @@ ${jumps(c, rel)}${rhythm(c)}
 <section class="beats" id="p-beats"><h2>一格一格看</h2><div class="bg" style="--ar:${ar || 'auto'}">${c.cells.map((k, i) => `<div class="bt"><button class="im" data-s="${k.start_sec}" aria-label="從 ${k.start_sec} 秒播放">${kf(k.keyframe_id)}</button><p class="cr">${sec(k.start_sec)}起，${k.measured ? '' : '約 '}${sec(k.dur_sec)}${k.look.length ? '<br>' + k.look.map(e).join('，') : ''}</p><p class="d" title="${e(k.description)}">${linked(k.description, seen)}</p><button class="pill" data-c="${i}" aria-pressed="${!!has(k)}">${has(k) ? '已加入' : '用這一格'}</button></div>`).join('') || '<p>這支片還沒有截圖。</p>'}</div></section>
 ${rel.length ? `<section class="rel" id="p-rel"><h2>接著看</h2><div class="rg">${rel.map(x => card(x.c, x.why)).join('')}</div></section>` : ''}
 ${made(c)}
-${c.segments.length ? `<section class="segs" id="p-segs"><h2>他說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}" class="cr" aria-label="從 ${sec(s.start)} 播放">${sec(s.start)}</button><span data-s="${s.start}" ${s.zh ? `title="${e(s.text)}"` : ''}>${linked(s.zh || s.text, said)}</span></li>`).join('')}</ol></section>` : `<section class="segs" id="p-segs"><h2>他說了什麼</h2><p class="lead">${c.speech ? linked(c.speech, said) : '這支沒有逐字稿，可能只有音樂。'}</p></section>`}
+${c.segments.length ? `<section class="segs" id="p-segs"><h2>片裡說了什麼</h2><ol>${c.segments.map(s => `<li><button data-s="${s.start}" class="cr" aria-label="從 ${sec(s.start)} 播放">${sec(s.start)}</button><span data-s="${s.start}" ${s.zh ? `title="${e(s.text)}"` : ''}>${linked(s.zh || s.text, said)}</span></li>`).join('')}</ol></section>` : `<section class="segs" id="p-segs"><h2>片裡說了什麼</h2><p class="lead">${c.speech ? linked(c.speech, said) : '這支沒有逐字稿，可能只有音樂。'}</p></section>`}
 ${posted(c)}
 <nav class="pn" aria-label="前後兩支">${at < 0 ? '' : side(seq[at - 1], '上一支') + side(seq[at + 1], '下一支')}</nav>`;
   wireRhythm(c, my); wireMade(c); wirePosted(c);
@@ -306,7 +306,7 @@ ${posted(c)}
   const panel = () => {
     const box = $('.onsh'); if (!box) return; const on = onShelves(row), auto = shelves.filter(s => !s.set.has(row.id) && s.query && match(row, split(s.query))), n = s => rel.filter(x => s.set.has(x.c.id)).length;
     const rest = bySize().map(x => x[0]).filter(s => !on.includes(s)), hint = rest.filter(s => !auto.includes(s) && n(s)).sort((a, b) => n(b) - n(a)).slice(0, 3), open = box.querySelector('details')?.open;
-    box.innerHTML = `<p class="lb2">放在哪個架子</p><div class="ps">${on.map(s => `<span class="mem"><a href="#/s/${s.id}">${e(s.name)}</a><button data-rm="${s.id}" aria-label="從「${e(s.name)}」拿下來" title="拿下來">×</button></span>`).join('')}${auto.map(s => `<span class="mem"><a href="#/s/${s.id}" title="搜尋「${e(s.query)}」自動放進來的">${e(s.name)}（自動）</a></span>`).join('')}${hint.map(s => `<button class="pill" data-ad="${s.id}">放到「${e(s.name)}」，有 ${n(s)} 支相近的在那</button>`).join('')}</div><details ${open ? 'open' : ''}><summary>其他架子</summary><div class="ps">${rest.filter(s => !hint.includes(s)).map(s => `<button class="pill" data-ad="${s.id}">${e(s.name)}</button>`).join('')}${newForm}</div></details>`;
+    box.innerHTML = `<p class="lb2">放在哪個架子</p><div class="ps">${on.map(s => `<span class="mem"><a href="#/s/${s.id}">${e(s.name)}</a><button data-rm="${s.id}" aria-label="從「${e(s.name)}」拿下來" title="拿下來">×</button></span>`).join('')}${auto.map(s => `<span class="mem"><a href="#/s/${s.id}" title="搜尋「${e(s.query)}」自動放進來的">${e(s.name)}（自動）</a></span>`).join('')}${hint.map(s => `<button class="pill" data-ad="${s.id}">放到「${e(s.name)}」，那裡有 ${n(s)} 支相近的片</button>`).join('')}</div><details ${open ? 'open' : ''}><summary>其他架子</summary><div class="ps">${rest.filter(s => !hint.includes(s)).map(s => `<button class="pill" data-ad="${s.id}">${e(s.name)}</button>`).join('')}${newForm}</div></details>`;
     box.querySelectorAll('[data-ad],[data-rm]').forEach(b => b.onclick = () => shelve(shelves.find(s => s.id == (b.dataset.ad || b.dataset.rm)), row, !!b.dataset.ad)); wireForm(box.querySelector('form'), row);
   };
   panel(); refresh = panel;
@@ -320,7 +320,7 @@ ${posted(c)}
     try {
       await (dirty ? push() : saving);
       if (!has(k)) { if (!board) await newBoard(); if (row) row.used = 1; board = (await api(`/api/boards/${board.id}/add`, {video_id: c.id, t_sec: k.t_sec, dur_sec: k.dur_sec, note: ''})).board; say('已加入「我要做的」'); }
-      else { const i = board.slots.findIndex(s => s.video_id == c.id && Math.abs(s.t_sec - k.t_sec) < .01); if (board.slots[i].note) say('這一格你寫過字，到「我要做的」裡面移除'); else { board.slots.splice(i, 1); await push(); say('已拿掉'); } }
+      else { const i = board.slots.findIndex(s => s.video_id == c.id && Math.abs(s.t_sec - k.t_sec) < .01); if (board.slots[i].note) say('這一格有你寫的字，要拿掉請到「我要做的」'); else { board.slots.splice(i, 1); await push(); say('已拿掉'); } }
     } catch (x) { if (!blocked) say('沒有成功：' + x.message, true); }
     b.setAttribute('aria-pressed', !!has(k)); b.textContent = has(k) ? '已加入' : '用這一格'; nav();
   }));

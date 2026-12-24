@@ -112,14 +112,14 @@ def _anatomy(view: Dict[str, Any], shots: List[Dict[str, Any]]) -> Dict[str, Any
         return _zh_for(view, kind, "", text or "") or (text or "")
 
     hook, style = view.get("hook") or {}, view.get("style") or {}
-    facts = [("怎麼排", word(view.get("content_structure") or "")),
+    facts = [("段落怎麼安排", word(view.get("content_structure") or "")),
              ("內容", word(view.get("content_type") or "")),
              ("形式", word(style.get("format") or "")),
              ("節奏", word(style.get("pacing") or "")),
              ("怎麼開場", word(hook.get("opening_type") or "")),
              ("開場那一句", told("opening_text", hook.get("opening_text"))),
              ("要觀眾做什麼", word(hook.get("cta_type") or "")),
-             ("他怎麼說", told("cta_text", hook.get("cta_text")))]
+             ("用什麼說法", told("cta_text", hook.get("cta_text")))]
 
     grammar = view.get("shot_grammar") or {}
     read = {r["idx"]: r for r in grammar.get("rows") or []}
