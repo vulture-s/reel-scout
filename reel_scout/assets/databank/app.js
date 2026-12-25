@@ -108,7 +108,7 @@ async function api(path, body) {
 function nav() { const h = location.hash; $('#nav').innerHTML = `<a href="#/" ${h.startsWith('#/make') ? '' : 'aria-current="page"'}>片庫</a><a href="#/make" ${h.startsWith('#/make') ? 'aria-current="page"' : ''}>拍攝清單${board && board.slots.length ? ' ' + board.slots.length : ''}</a>`; }
 
 /* ---- find ---- */
-const TABS = [['all', '全部', () => true], ['star', '★ 星號', c => c.starred], ['note', '已備注', c => c.note], ['used', '已加入拍攝清單', c => c.used]];
+const TABS = [['all', '全部', () => true], ['star', '★ 星號', c => c.starred], ['note', '已備註', c => c.note], ['used', '已加入拍攝清單', c => c.used]];
 const LENS = [['a', '30 秒內', 0, 30], ['b', '30 到 90 秒', 30, 90], ['c', '90 秒到 10 分鐘', 90, 600], ['d', '10 分鐘以上', 600, 1e9]];
 const month = c => String(c.created_at || '').slice(0, 7);
 function filter() {
