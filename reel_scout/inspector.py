@@ -1245,6 +1245,11 @@ def make_inspect_server(host: str = "127.0.0.1", port: int = 0,
                 # index whose rows link into this same inspector.
                 if default_id:
                     self._inspect(conn, default_id)
+                elif path == "/" and "zh" in (self.headers.get("Accept-Language") or "").lower():
+                    # The new front page is Chinese only. Everyone else keeps the
+                    # bilingual list, which stays at /inspect for all.
+                    self._send(302, "", headers={"Location": "/scout",
+                                                  "Cache-Control": "no-store"})
                 else:
                     from .viewer import render_index_page
                     self._send(200, render_index_page(

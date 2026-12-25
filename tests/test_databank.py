@@ -252,3 +252,11 @@ def test_a_title_taken_from_the_summary_reads_as_a_title():
     assert title("這段影片展示和解釋剪接。") == "這段影片展示和解釋剪接。"
     assert title("The video by Ann features a logo.") == "The video by Ann features a logo."
     assert databank._display_title("這段影片講述了我", "x") == ("這段影片講述了我", False)
+
+
+def test_the_front_page_is_the_new_one_only_for_chinese_browsers(call):
+    assert call("GET", "/", **{"Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"})[0] == 302
+    assert call("GET", "/", **{"Accept-Language": "en-US,en;q=0.9"})[0] == 200
+    assert call("GET", "/")[0] == 200
+    # the bilingual list stays reachable whatever the browser speaks
+    assert call("GET", "/inspect", **{"Accept-Language": "zh-TW"})[0] == 200

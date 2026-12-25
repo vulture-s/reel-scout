@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+## 1.6.0 — 2026-12-26
+
 ### Added
 
+- **`reel-scout view` opens on `/scout` for Chinese-language browsers.** The new
+  pages are in Traditional Chinese only for now, so any other browser still lands
+  on the bilingual list, which stays at `/inspect` for everyone.
 - **One page per clip.** Everything the inspector showed is now on the `/scout`
   clip page: cuts, waveform and marks on one line, a stretch to take out (drag
   over the sound) with its SRT, shot size and movement beside each still, the
