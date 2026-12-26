@@ -1,7 +1,7 @@
 Fonts bundled with reel-scout
 =============================
 
-All three faces are licensed under the SIL Open Font License 1.1 (OFL), which
+The first three faces below are licensed under the SIL Open Font License 1.1 (OFL), which
 permits bundling and embedding in documents and applications.
 
   Archivo Black   — Omnibus-Type            https://fonts.google.com/specimen/Archivo+Black
@@ -16,3 +16,15 @@ the glyphs actually needed depend on the content being exported, so a CJK subset
 is generated per-export from that export's own text (see theme.cjk_subset).
 
 Full OFL text: https://openfontlicense.org
+
+Chiron Hei HK (昭源黑體)
+------------------------
+chiron-hei.woff2 is a subset (Big5 level 1, GB2312 level 1, Latin, punctuation;
+weights 400-500) of https://github.com/chiron-fonts/chiron-hei-hk, used by the
+/scout pages. Rarer characters fall back to the system font. Its licence text
+ships next to it as chiron-hei-OFL.txt.
+
+Tinos
+-----
+tinos.woff2 and tinos-b.woff2 are Latin slices of
+https://fonts.google.com/specimen/Tinos (OFL 1.1), used by the /scout pages.

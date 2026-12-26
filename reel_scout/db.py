@@ -18,7 +18,7 @@ from .utils.stderr import warn
 #: added here or callers can never filter on it (test_mcp guards the writers).
 VIDEO_STATUSES = ("downloaded", "transcribed", "analyzed", "invalid")
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 27
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -993,6 +993,56 @@ def _migrate_v24_to_v25(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+_BOARDS_SQL = """
+        CREATE TABLE IF NOT EXISTS boards (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            title       TEXT NOT NULL DEFAULT '',
+            rev         INTEGER NOT NULL DEFAULT 1,
+            created_at  TEXT DEFAULT (datetime('now')),
+            updated_at  TEXT DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS board_slots (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+            position    INTEGER NOT NULL,
+            video_id    TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            t_sec       REAL NOT NULL,
+            dur_sec     REAL NOT NULL,
+            note        TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS idx_board_slots_board ON board_slots(board_id, position);
+"""
+
+
+def _migrate_v25_to_v26(conn: sqlite3.Connection) -> None:
+    """Shot boards (schema v25 -> v26): two new tables, nothing existing touched."""
+    conn.executescript(_BOARDS_SQL)
+    conn.execute("UPDATE schema_version SET version = 26 WHERE version = 25")
+    conn.commit()
+
+
+_SHELVES_SQL = """
+        CREATE TABLE IF NOT EXISTS shelf_items (
+            group_id    INTEGER NOT NULL REFERENCES annotation_groups(id) ON DELETE CASCADE,
+            video_id    TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+            added_at    TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (group_id, video_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_shelf_items_video ON shelf_items(video_id);
+        CREATE TABLE IF NOT EXISTS shelf_queries (
+            group_id    INTEGER PRIMARY KEY REFERENCES annotation_groups(id) ON DELETE CASCADE,
+            query       TEXT NOT NULL
+        );
+"""
+
+
+def _migrate_v26_to_v27(conn: sqlite3.Connection) -> None:
+    """Shelves (schema v26 -> v27): two new tables, nothing existing touched."""
+    conn.executescript(_SHELVES_SQL)
+    conn.execute("UPDATE schema_version SET version = 27 WHERE version = 26")
+    conn.commit()
+
+
 def _backfill_script_mix(conn: sqlite3.Connection,
                          video_id: Optional[str] = None) -> None:
     """Recompute ``script_mix`` from the stored ``text_full`` (one row or all)."""
@@ -1109,6 +1159,14 @@ def init_db(conn: Optional[sqlite3.Connection] = None) -> sqlite3.Connection:
             current_ver = 24
         if current_ver < 25:
             _migrate_v24_to_v25(conn)
+            current_ver = 25
+        if current_ver < 26:
+            _migrate_v25_to_v26(conn)
+            current_ver = 26
+        if current_ver < 27:
+            _migrate_v26_to_v27(conn)
+    conn.executescript(_BOARDS_SQL)  # fresh installs never run the ladder
+    conn.executescript(_SHELVES_SQL)
     # Fresh installs never run the ladder, so every table added by a migration
     # also needs a CREATE IF NOT EXISTS here -- the same reason audio_events
     # below is repeated.
@@ -2654,7 +2712,8 @@ def get_latest_batch(conn: sqlite3.Connection,
 def list_groups(conn: sqlite3.Connection) -> List[sqlite3.Row]:
     return conn.execute(
         "SELECT g.*, ("
-        "  SELECT COUNT(*) FROM video_annotations a WHERE a.group_id = g.id"
+        "  SELECT COUNT(*) FROM (SELECT video_id FROM video_annotations WHERE group_id = g.id"
+        "    UNION SELECT video_id FROM shelf_items WHERE group_id = g.id)"
         ") AS video_count "
         "FROM annotation_groups g ORDER BY g.sort_order, g.name"
     ).fetchall()
@@ -2695,6 +2754,8 @@ def delete_group(conn: sqlite3.Connection, group_id: int) -> bool:
     because PRAGMA foreign_keys is per-connection and a caller may have it off."""
     conn.execute(
         "UPDATE video_annotations SET group_id = NULL WHERE group_id = ?", (group_id,))
+    conn.execute("DELETE FROM shelf_items WHERE group_id = ?", (group_id,))
+    conn.execute("DELETE FROM shelf_queries WHERE group_id = ?", (group_id,))
     cur = conn.execute("DELETE FROM annotation_groups WHERE id = ?", (group_id,))
     conn.commit()
     return cur.rowcount > 0

@@ -2,8 +2,41 @@
 
 ## Unreleased
 
+## 1.6.0 — 2026-12-26
+
+### Added
+
+- **`reel-scout view` opens on `/scout` for Chinese-language browsers.** The new
+  pages are in Traditional Chinese only for now, so any other browser still lands
+  on the bilingual list, which stays at `/inspect` for everyone.
+- **One page per clip.** Everything the inspector showed is now on the `/scout`
+  clip page: cuts, waveform and marks on one line, a stretch to take out (drag
+  over the sound) with its SRT, shot size and movement beside each still, the
+  decoded structure, the score with its weights, captions in the player, and the
+  original post. `/scout` no longer sends you to `/inspect/<id>`; that page is
+  still served, still bilingual, and links to the new one.
+- **`/scout` is browsed, not classified.** Words in a clip's title, summary,
+  shot descriptions and transcript link to every other clip that mentions them,
+  each result saying where it was found; a maker's name lists their clips; each
+  clip suggests a few related ones with the reason. Groups become shelves: a
+  clip can be on several, clips are dragged onto them, and a search can be saved
+  as a shelf that fills itself. Existing groups are the first shelves; nothing is
+  moved, and nothing is filed automatically. The front page filters by source,
+  length and month instead of model-judged openings. Two new tables (schema v27).
+- **`/scout`: a new front page for the library, and shot boards.** Served by
+  `reel-scout view` next to the existing pages. Search covers titles, notes,
+  summaries, what was said and what the frames show; a clip opens as a grid of
+  its shots, and any of them can be put on a board -- an ordered, timed list of
+  what you are going to shoot, exportable as text or JSON. Boards live in two
+  new tables (schema v26). Bundles Chiron Hei (subset) and Tinos, both OFL,
+  and three photographs of television sets (CC BY-SA 4.0, see
+  `assets/databank/CREDITS.txt`).
+
 ### Fixed
 
+- **`<b>` in transcripts.** YouTube serves a caption author's own bold tags
+  escaped, so they survived parsing and were shown as text. New transcripts drop
+  them; stored ones are cleaned when shown.
 - **Dissolves and fades are counted as cuts.** ffmpeg's scene score measures
   how much more a frame changed than the previous one, so a dissolve -- the
   same change spread evenly over the fade -- cancels itself out: a 1.5s

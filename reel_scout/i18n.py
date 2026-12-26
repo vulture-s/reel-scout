@@ -41,6 +41,7 @@ STRINGS = {
         # --- inspector ---
         "brand": "reel-scout inspect",
         "allReels": "← all reels",
+        "openInScout": "open in the new library →",
         "source": "source ↗",
         "noVideo": "video file not on disk — keyframes & transcript only",
         "waveform": "Waveform",
@@ -158,6 +159,7 @@ STRINGS = {
         # --- inspector ---
         "brand": "reel-scout 檢視",
         "allReels": "← 所有短片",
+        "openInScout": "在新版片庫開啟 →",
         "source": "來源 ↗",
         "noVideo": "影片檔不在磁碟，僅關鍵影格與逐字稿",
         "waveform": "波形",

@@ -327,3 +327,9 @@ class TestFindSubtitleSkipsTranslations:
         found = find_subtitle(video)
         assert found is not None
         assert found.endswith(".en-orig.vtt")
+
+
+def test_escaped_caption_styling_is_dropped_but_other_escaped_text_stays():
+    from reel_scout.transcribe.vtt import _clean_text
+    assert _clean_text("&lt;b&gt;bold line&lt;/b&gt;") == "bold line"
+    assert _clean_text("use &lt;body&gt; and a &lt; b") == "use <body> and a < b"
